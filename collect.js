@@ -1,0 +1,783 @@
+#!/usr/bin/env node
+// Claude usage collector (Windows, macOS, Linux; Node 18+, no dependencies).
+// Reads Claude Code / Cowork transcripts (token usage per message) and the desktop app's plan-usage
+// samples (5-hour % and weekly %), keeps a durable history in data/state.json, regenerates
+// dashboard.html and, when linked to a Token League site, uploads daily totals to it.
+// It also reads OpenAI Codex (~/.codex) session logs for the league.
+//
+// Usage:
+//   node collect.js                         incremental scan, render, upload if linked
+//   node collect.js --full                  rescan every transcript from scratch (keeps readings)
+//   node collect.js --sample "fh=36,sd=29[,t=..,r5=..,rw=..,src=..]"   add a plan reading
+//   node collect.js --anchor-week 2026-11-27T20:00:00Z                  set the weekly reset time
+//   node collect.js --link <league url> <setup code>   connect this computer to your league account
+//   node collect.js --unlink                disconnect from the league (stops uploads)
+//   node collect.js --signin                print a one-time link that signs you in to the league site
+//   node collect.js --finish                same, landing on the welcome page (end of the join message)
+//   node collect.js --profile --roles eng,pm --about "..."   suggest your league profile (a draft you confirm on the site)
+//   node collect.js --preview               print exactly what would be uploaded, upload nothing
+//   node collect.js --code                  print a check-in code (last 8 days) to paste on the league site, for
+//                                           computers that can't upload by themselves; uploads nothing
+//   node collect.js --install | --uninstall add or remove the 30-minute background job
+//   --quiet                                 print nothing (for background runs)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { spawnSync } = require('child_process');
+
+const VERSION = '2.6.3';
+const HOME = os.homedir();
+const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
+const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
+const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
+const APPDIR = __dirname;
+const DATADIR = path.join(APPDIR, 'data');
+const STATE_FILE = path.join(DATADIR, 'state.json');
+const LEAGUE_FILE = path.join(DATADIR, 'league.json');
+const LOG_FILE = path.join(DATADIR, 'collector.log');
+const TEMPLATE = path.join(APPDIR, 'template.html');
+const MODEL_JS = path.join(APPDIR, 'usage-model.js');
+const OUT_HTML = path.join(APPDIR, 'dashboard.html');
+const BUCKET_MS = 15 * 60 * 1000; // 15-minute buckets
+const JOB_NAME = 'Claude Usage Monitor', JOB_ID = 'com.claude-usage-monitor', UNIT = 'claude-usage-monitor';
+let QUIET = false;
+
+// API list prices, $ per million tokens: [input, output, cache write 5m, cache write 1h, cache read].
+// Used only to weight token types the way compute is billed; plan limits are not published in tokens.
+const PRICES = [
+  ['claude-fable-5-2', [8, 40, 10, 16, 0.2]],
+  ['claude-mythos-5-2', [8, 40, 10, 16, 0.2]],
+  ['claude-fable-5', [10, 50, 12.5, 20, 1]],
+  ['claude-mythos-5', [10, 50, 12.5, 20, 1]],
+  ['claude-opus-5-5', [4, 20, 5, 8, 0.2]],
+  ['claude-opus-5', [5, 25, 6.25, 10, 0.5]],
+  ['claude-opus-4', [5, 25, 6.25, 10, 0.5]],
+  ['claude-sonnet-5-5', [2, 10, 2.5, 4, 0.1]],
+  ['claude-sonnet-5', [2, 10, 2.5, 4, 0.2]],
+  ['claude-sonnet-4', [3, 15, 3.75, 6, 0.3]],
+  ['claude-haiku-5-5', [0.1, 0.5, 0.125, 0.2, 0.01]],
+  ['claude-haiku-4', [1, 5, 1.25, 2, 0.1]],
+];
+
+function log(msg) {
+  const line = `${new Date().toISOString()} ${msg}\n`;
+  try { fs.appendFileSync(LOG_FILE, line); } catch {}
+  if (!QUIET && (process.stdout.isTTY || process.env.VERBOSE)) process.stdout.write(line);
+}
+const say = msg => { if (!QUIET) console.log(msg); };
+
+function parseArgs(argv) {
+  const a = { full: false, samples: [], anchorWeek: null };
+  for (let i = 2; i < argv.length; i++) {
+    const k = argv[i];
+    if (k === '--full') a.full = true;
+    else if (k === '--quiet') a.quiet = true;
+    else if (k === '--preview') a.preview = true;
+    else if (k === '--code') a.code = true;
+    else if (k === '--no-upload') a.noUpload = true;
+    else if (k === '--install') a.install = true;
+    else if (k === '--uninstall') a.uninstall = true;
+    else if (k === '--unlink') a.unlink = true;
+    else if (k === '--signin') a.signin = true;
+    else if (k === '--finish') a.signin = a.finish = true;
+    else if (k === '--profile') a.profile = a.profile || {};
+    else if (k === '--roles') (a.profile = a.profile || {}).roles = String(argv[++i] || '');
+    else if (k === '--about') (a.profile = a.profile || {}).about = String(argv[++i] || '');
+    else if (k === '--link') {
+      a.link = { server: argv[++i], code: argv[++i] };
+      if (!a.link.server || !a.link.code) throw new Error('usage: --link <league url> <setup code>');
+    } else if (k === '--sample') {
+      // fh = 5-hour %, sd = weekly %, t = when read, r5 / rw = when the 5-hour / weekly window resets
+      const kv = Object.fromEntries(String(argv[++i] || '').split(',').map(s => s.split('=').map(x => x.trim())));
+      const t = kv.t ? Date.parse(kv.t) : Date.now();
+      if (!Number.isFinite(t)) throw new Error('bad --sample t');
+      const num = v => { if (v == null || v === '') return null; const n = parseFloat(String(v).replace('%', '')); return Number.isFinite(n) ? n : null; };
+      // Official reset times arrive as xx:59:59.9; round to the minute so windows line up.
+      const minute = v => { const n = v ? Date.parse(v) : NaN; return Number.isFinite(n) ? Math.round(n / 60000) * 60000 : null; };
+      const r5 = minute(kv.r5);
+      const rw = minute(kv.rw);
+      a.samples.push({ t, fh: num(kv.fh), sd: num(kv.sd),
+        r5: Number.isFinite(r5) ? r5 : null, rw: Number.isFinite(rw) ? rw : null, src: (kv.src || 'manual').slice(0, 20) });
+      if (Number.isFinite(rw)) a.anchorWeek = rw;
+    } else if (k === '--anchor-week') {
+      const t = Date.parse(argv[++i]);
+      if (!Number.isFinite(t)) throw new Error('bad --anchor-week');
+      a.anchorWeek = t;
+    } else throw new Error('unknown option ' + k);
+  }
+  return a;
+}
+
+function emptyState() {
+  return {
+    version: 1,
+    files: {},          // path -> { offset, size, project }
+    seen: {},           // message id -> 1
+    buckets: {},        // "bucket|modelIdx|projIdx" -> [in, out, cw5m, cw1h, cacheRead, messages]
+    models: [],
+    projects: [],
+    samples: {},        // t -> { t, fh, sd, r5, rw, src }
+    limitHits: {},      // "type|resetsAt" -> { t, type, resetsAt }
+    anchors: {},        // { weeklyResetAt }
+    firstSeen: null,
+  };
+}
+
+function loadState() {
+  try { return Object.assign(emptyState(), JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))); }
+  catch { return emptyState(); }
+}
+
+function writeAtomic(file, data, mode) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, data, mode ? { mode } : undefined);
+  fs.renameSync(tmp, file);
+}
+const saveState = state => writeAtomic(STATE_FILE, JSON.stringify(state));
+
+// ---------- where Claude keeps its files ----------
+function walkJsonl(dir, out) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walkJsonl(p, out);
+    else if (e.name.endsWith('.jsonl')) out.push(p);
+  }
+  return out;
+}
+
+// Claude desktop app data folders (plan-usage-history.json, Cowork sessions). The app keeps one
+// claude_<id> folder per account under its data folder; older builds use the folder itself.
+function claudeDataDirs() {
+  const roots = IS_WIN ? [path.join(LOCALAPPDATA, 'Claude-Data'), path.join(LOCALAPPDATA, 'Claude'), path.join(APPDATA, 'Claude')]
+    : IS_MAC ? [path.join(HOME, 'Library', 'Application Support', 'Claude-Data'), path.join(HOME, 'Library', 'Application Support', 'Claude')]
+    : [path.join(XDG_CONFIG, 'Claude-Data'), path.join(XDG_CONFIG, 'Claude')];
+  const out = [];
+  for (const r of roots) {
+    let entries;
+    try { entries = fs.readdirSync(r, { withFileTypes: true }); } catch { continue; }
+    out.push(r);
+    for (const e of entries) if (e.isDirectory() && e.name.startsWith('claude_')) out.push(path.join(r, e.name));
+  }
+  return out;
+}
+
+function transcriptFiles() {
+  const roots = [path.join(HOME, '.claude', 'projects')];
+  if (process.env.CLAUDE_CONFIG_DIR) roots.push(path.join(process.env.CLAUDE_CONFIG_DIR, 'projects'));
+  if (!IS_WIN) roots.push(path.join(XDG_CONFIG, 'claude', 'projects'));
+  for (const d of claudeDataDirs()) roots.push(path.join(d, 'local-agent-mode-sessions'));
+  const files = [];
+  for (const r of [...new Set(roots.map(p => path.resolve(p)))]) walkJsonl(r, files);
+  return [...new Set(files)];
+}
+
+function projectName(cwd) {
+  let p = cwd || '';
+  if (!p) return 'Other';
+  p = p.replace(/[\\/]+$/, '');
+  if (/scratch-workspaces/i.test(p)) return 'No-folder sessions';
+  if (/local-agent-mode-sessions/i.test(p)) return 'Cowork';
+  const wt = p.split(/[\\/]\.claude[\\/]worktrees[\\/]/i);
+  if (wt.length > 1) p = wt[0];
+  return path.win32.basename(p) || p;
+}
+
+// Claude stores each transcript under projects/<launch folder with non-alphanumerics as '-'>.
+// Walk up from any cwd in the file until it matches that name, so sessions that later moved
+// into a subfolder (apps\web, src, ...) still count toward the folder they were started in.
+const slugify = p => p.replace(/[^a-zA-Z0-9]/g, '-');
+function sessionProject(file, text) {
+  const parts = file.split(/[\\/]/);
+  const pi = parts.lastIndexOf('projects');
+  const slug = pi >= 0 ? parts[pi + 1] : null;
+  const re = /"cwd":"((?:[^"\\]|\\.)*)"/g;
+  let first = null, m, n = 0;
+  while ((m = re.exec(text)) && n++ < 200) {
+    let cwd;
+    try { cwd = JSON.parse('"' + m[1] + '"'); } catch { continue; }
+    if (!first) first = cwd;
+    if (!slug) break;
+    for (let p = cwd; p; ) {
+      if (slugify(p) === slug) return projectName(p);
+      const up = path.win32.dirname(p);
+      if (up === p) break;
+      p = up;
+    }
+  }
+  return first ? projectName(first) : null;
+}
+
+function indexOf(list, name) {
+  let i = list.indexOf(name);
+  if (i < 0) { list.push(name); i = list.length - 1; }
+  return i;
+}
+
+function ingestLine(state, line, rec) {
+  if (!line.includes('"usage"') && !line.includes('"quotaLimits"')) return 0;
+  let o;
+  try { o = JSON.parse(line); } catch { return 0; }
+  // A session belongs to the folder it started in, even if it later cd's into a subfolder.
+  if (rec && !rec.project && o.cwd) rec.project = projectName(o.cwd);
+  const tsStr = o.timestamp || o._audit_timestamp;
+  const ts = Date.parse(tsStr);
+  if (!Number.isFinite(ts)) return 0;
+
+  const q = o.quotaLimits;
+  if (q && q.status === 'rejected' && q.rateLimitType) {
+    const key = `${q.rateLimitType}|${q.resetsAt}`;
+    const prev = state.limitHits[key];
+    if (!prev || ts < prev.t) state.limitHits[key] = { t: ts, type: q.rateLimitType, resetsAt: (q.resetsAt || 0) * 1000 };
+  }
+
+  const m = o.message;
+  if (!m || !m.usage || !m.id || !m.model || m.model === '<synthetic>') return 0;
+  if (state.seen[m.id]) return 0;
+  state.seen[m.id] = 1;
+  const u = m.usage;
+  const cc = u.cache_creation;
+  const cw5 = cc ? (cc.ephemeral_5m_input_tokens || 0) : (u.cache_creation_input_tokens || 0);
+  const cw1 = cc ? (cc.ephemeral_1h_input_tokens || 0) : 0;
+  const model = m.model + (u.speed === 'fast' ? ' (fast)' : '');
+  const mi = indexOf(state.models, model);
+  const pi = indexOf(state.projects, (rec && rec.project) || projectName(o.cwd));
+  const key = `${Math.floor(ts / BUCKET_MS)}|${mi}|${pi}`;
+  const b = state.buckets[key] || (state.buckets[key] = [0, 0, 0, 0, 0, 0]);
+  b[0] += u.input_tokens || 0;
+  b[1] += u.output_tokens || 0;
+  b[2] += cw5;
+  b[3] += cw1;
+  b[4] += u.cache_read_input_tokens || 0;
+  b[5] += 1;
+  if (!state.firstSeen || ts < state.firstSeen) state.firstSeen = ts;
+  return 1;
+}
+
+function scanFile(state, file) {
+  let st;
+  try { st = fs.statSync(file); } catch { return 0; }
+  const rec = state.files[file] || { offset: 0, size: 0 };
+  if (st.size < rec.offset) rec.offset = 0; // rewritten/truncated: rescan (dedupe protects totals)
+  if (st.size === rec.offset) { state.files[file] = rec; return 0; }
+  const len = st.size - rec.offset;
+  const buf = Buffer.allocUnsafe(len);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, buf, 0, len, rec.offset); } finally { fs.closeSync(fd); }
+  const lastNl = buf.lastIndexOf(10);
+  if (lastNl < 0) { state.files[file] = rec; return 0; } // no complete line yet
+  const text = buf.toString('utf8', 0, lastNl);
+  let added = 0;
+  if (!rec.project) rec.project = sessionProject(file, text);
+  for (const line of text.split('\n')) added += ingestLine(state, line, rec);
+  rec.offset += lastNl + 1;
+  rec.size = st.size;
+  state.files[file] = rec;
+  return added;
+}
+
+function mergeAppSamples(state) {
+  let added = 0;
+  for (const d of claudeDataDirs()) {
+    let j;
+    try { j = JSON.parse(fs.readFileSync(path.join(d, 'plan-usage-history.json'), 'utf8')); } catch { continue; }
+    for (const s of j.samples || []) {
+      if (!s || !Number.isFinite(s.t) || !s.u) continue;
+      if (state.samples[s.t]) continue;
+      state.samples[s.t] = { t: s.t, fh: s.u.fh ?? null, sd: s.u.sd ?? null, src: 'app' };
+      added++;
+    }
+  }
+  return added;
+}
+
+// ---------- OpenAI Codex (ChatGPT plans) ----------
+// Codex writes one JSONL "rollout" per session under $CODEX_HOME/sessions (moved to archived_sessions
+// when archived). After each reply it logs a token_count event with the session's running token totals
+// and, on ChatGPT plans, the official limits: % used of the 5-hour and weekly windows, their reset
+// times and the plan. Totals are turned into per-reply deltas; lines Codex copies into a new file (fork,
+// revert, archive) are recognised by timestamp and totals, so nothing is counted twice.
+const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, '.codex');
+const DAY_MS = 864e5;
+function codexFiles() {
+  const files = [];
+  for (const sub of ['sessions', 'archived_sessions']) walkJsonl(path.join(CODEX_HOME, sub), files);
+  return files;
+}
+// USD per million tokens (input, cached input, output) at OpenAI API list prices. Models not listed use
+// their family's price; Codex models are priced like GPT-5.
+function codexPrice(model) {
+  const m = String(model || '').toLowerCase();
+  if (/nano/.test(m)) return [0.05, 0.005, 0.4];
+  if (/^o4-mini/.test(m)) return [1.1, 0.275, 4.4];
+  if (/mini/.test(m)) return [0.25, 0.025, 2];
+  if (/^o3/.test(m) || /^gpt-4\.1/.test(m)) return [2, 0.5, 8];
+  if (/-pro\b/.test(m)) return [15, 15, 120];
+  return [1.25, 0.125, 10];
+}
+function codexFamily(model) {
+  const m = String(model || '').toLowerCase();
+  if (/mini|nano/.test(m)) return 'Mini';
+  if (/codex/.test(m)) return 'Codex';
+  if (/^(gpt|o\d)/.test(m)) return 'GPT';
+  return 'Other';
+}
+const CODEX_PLAN_NAMES = { free: 'Free', go: 'Go', plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', promax: 'Pro Max', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu' };
+function codexPlanName(p) {
+  if (!p || typeof p !== 'string') return null;
+  const k = p.toLowerCase();
+  if (CODEX_PLAN_NAMES[k]) return CODEX_PLAN_NAMES[k];
+  if (/business/.test(k)) return 'Business';
+  if (/enterprise|^ent/.test(k)) return 'Enterprise';
+  if (/edu/.test(k)) return 'Edu';
+  return 'Other';
+}
+function codexState(state) {
+  return state.codex || (state.codex = { files: {}, seen: {}, buckets: {}, models: [], samples: {}, plan: null, planAt: 0 });
+}
+const minute = ms => Math.round(ms / 60000) * 60000;
+
+function codexReading(rl, ts) {
+  const s = { t: ts, fh: null, sd: null, r5: null, rw: null, src: 'codex' };
+  const pct = v => Math.min(100, Math.max(0, v));
+  for (const [w, isPrimary] of [[rl.primary, true], [rl.secondary, false]]) {
+    if (!w || typeof w.used_percent !== 'number') continue;
+    const mins = Number(w.window_minutes) || 0;
+    const five = mins ? mins <= 12 * 60 : isPrimary;
+    const reset = w.resets_at ? minute(w.resets_at * 1000) : (Number.isFinite(w.resets_in_seconds) ? minute(ts + w.resets_in_seconds * 1000) : null);
+    if (five) { s.fh = pct(w.used_percent); s.r5 = reset; } else if (mins >= 6 * 1440 || !mins) { s.sd = pct(w.used_percent); s.rw = reset; }
+  }
+  // Older Codex versions logged flat fields.
+  if (s.fh == null && typeof rl.primary_used_percent === 'number') s.fh = pct(rl.primary_used_percent);
+  if (s.sd == null && typeof rl.secondary_used_percent === 'number') s.sd = pct(rl.secondary_used_percent);
+  return s.fh != null || s.sd != null ? s : null;
+}
+
+function ingestCodexLine(cs, line, rec) {
+  if (!line.includes('"token_count"') && !line.includes('"turn_context"')) return 0;
+  let o;
+  try { o = JSON.parse(line); } catch { return 0; }
+  const p = o && o.payload;
+  if (!p || typeof p !== 'object') return 0;
+  if (o.type === 'turn_context') { if (typeof p.model === 'string') rec.model = p.model; return 0; }
+  if (o.type !== 'event_msg' || p.type !== 'token_count') return 0;
+  const ts = Date.parse(o.timestamp);
+  if (!Number.isFinite(ts)) return 0;
+
+  const rl = p.rate_limits;
+  if (rl && typeof rl === 'object' && (rl.limit_id == null || /codex/i.test(rl.limit_id))) {
+    const s = codexReading(rl, ts);
+    if (s) {
+      // Keep the latest reading per 15 minutes: plenty for the league, and small uploads.
+      const slot = Math.floor(ts / BUCKET_MS);
+      if (!cs.samples[slot] || cs.samples[slot].t <= ts) cs.samples[slot] = s;
+    }
+    const plan = codexPlanName(rl.plan_type);
+    if (plan && ts >= (cs.planAt || 0)) { cs.plan = plan; cs.planAt = ts; }
+  }
+
+  const tot = p.info && p.info.total_token_usage;
+  if (!tot) return 0;
+  const cur = [tot.input_tokens || 0, tot.cached_input_tokens || 0, tot.output_tokens || 0];
+  const prev = rec.prev || [0, 0, 0];
+  rec.prev = cur;
+  const key = `${o.timestamp}|${tot.total_tokens || 0}|${cur[0]}|${cur[2]}`;
+  if (cs.seen[key]) return 0;
+  cs.seen[key] = ts;
+  // Running totals only grow; a smaller value means Codex started counting again.
+  const d = cur.map((v, i) => (v >= prev[i] ? v - prev[i] : v));
+  if (!d[0] && !d[2]) return 0;
+  const cached = Math.min(d[1], d[0]);
+  const mi = indexOf(cs.models, rec.model || 'gpt-5');
+  const k = `${Math.floor(ts / BUCKET_MS)}|${mi}`;
+  const b = cs.buckets[k] || (cs.buckets[k] = [0, 0, 0, 0]);
+  b[0] += d[0] - cached; b[1] += cached; b[2] += d[2]; b[3] += 1;
+  return 1;
+}
+
+function scanCodexFile(cs, file) {
+  let st;
+  try { st = fs.statSync(file); } catch { return 0; }
+  const rec = cs.files[file] || { offset: 0 };
+  if (st.size < rec.offset) { rec.offset = 0; rec.prev = null; }
+  if (st.size === rec.offset) { cs.files[file] = rec; return 0; }
+  const len = st.size - rec.offset;
+  const buf = Buffer.allocUnsafe(len);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, buf, 0, len, rec.offset); } finally { fs.closeSync(fd); }
+  const lastNl = buf.lastIndexOf(10);
+  if (lastNl < 0) { cs.files[file] = rec; return 0; }
+  let added = 0;
+  for (const line of buf.toString('utf8', 0, lastNl).split('\n')) added += ingestCodexLine(cs, line, rec);
+  rec.offset += lastNl + 1;
+  cs.files[file] = rec;
+  return added;
+}
+
+function scanCodex(state) {
+  const cs = codexState(state);
+  const files = codexFiles();
+  let added = 0;
+  for (const f of files) added += scanCodexFile(cs, f);
+  const old = Date.now() - 130 * DAY_MS;
+  for (const k in cs.seen) if (cs.seen[k] < old) delete cs.seen[k];
+  for (const f in cs.files) if (!files.includes(f)) delete cs.files[f];
+  return { files: files.length, added };
+}
+
+// What the league gets for Codex: per local day, the same fields as for Claude (no cache writes on
+// OpenAI), plus the official readings and the plan.
+function codexSummary(cs, shareModels) {
+  if (!cs || (!Object.keys(cs.buckets).length && !Object.keys(cs.samples).length)) return null;
+  const since = Date.now() - 120 * DAY_MS;
+  return {
+    plan: cs.plan,
+    days: toolDays(cs.buckets, cs.models, codexPrice, codexFamily, shareModels),
+    samples: Object.values(cs.samples).filter(x => x.t >= since).sort((x, y) => x.t - y.t),
+  };
+}
+
+// Per local day from 15-minute buckets of [uncached input, cached input, output, replies] per model.
+function toolDays(buckets, models, price, family, shareModels) {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const since = Date.now() - 120 * DAY_MS;
+  const days = new Map();
+  for (const [k, v] of Object.entries(buckets)) {
+    const [b, mi] = k.split('|').map(Number);
+    const t = b * BUCKET_MS;
+    if (t < since) continue;
+    const d = fmt.format(t), model = models[mi], pr = price(model);
+    const cost = (v[0] * pr[0] + v[1] * pr[1] + v[2] * pr[2]) / 1e6;
+    const x = days.get(d) || { d, cost: 0, msgs: 0, tin: 0, tout: 0, tcw: 0, tcr: 0, models: {} };
+    x.cost += cost; x.msgs += v[3]; x.tin += v[0]; x.tcr += v[1]; x.tout += v[2];
+    const f = family(model);
+    x.models[f] = (x.models[f] || 0) + cost;
+    days.set(d, x);
+  }
+  const r4 = v => Math.round(v * 1e4) / 1e4;
+  return [...days.values()].sort((a, b) => (a.d < b.d ? -1 : 1)).map(x => Object.assign(x, {
+    cost: r4(x.cost), models: shareModels ? Object.fromEntries(Object.entries(x.models).map(([k, v]) => [k, r4(v)])) : undefined,
+  }));
+}
+function buildPayload(state) {
+  const rows = [];
+  for (const [key, v] of Object.entries(state.buckets)) {
+    const [b, mi, pi] = key.split('|').map(Number);
+    rows.push([b, mi, pi, ...v]);
+  }
+  rows.sort((a, b) => a[0] - b[0]);
+  const priceFor = name => {
+    const base = name.replace(' (fast)', '');
+    const hit = PRICES.find(([p]) => base.startsWith(p));
+    const pr = hit ? hit[1] : PRICES.find(([p]) => p === 'claude-opus-5-5')[1];
+    return name.endsWith('(fast)') ? pr.map(x => x * 2) : pr;
+  };
+  return {
+    generatedAt: Date.now(),
+    bucketMs: BUCKET_MS,
+    models: state.models,
+    prices: state.models.map(priceFor),
+    projects: state.projects,
+    rows,
+    samples: Object.values(state.samples).sort((a, b) => a.t - b.t),
+    limitHits: Object.values(state.limitHits).sort((a, b) => a.t - b.t),
+    anchors: state.anchors,
+    firstSeen: state.firstSeen,
+  };
+}
+
+function render(payload) {
+  const tpl = fs.readFileSync(TEMPLATE, 'utf8');
+  const model = fs.readFileSync(MODEL_JS, 'utf8').replace(/<\/script/gi, '<\\/script');
+  const json = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const html = tpl.replace('/*__USAGE_MODEL__*/', () => model).replace('/*__USAGE_DATA__*/null', () => json);
+  writeAtomic(OUT_HTML, html);
+}
+
+// ---------- league ----------
+function loadLeague() { try { return JSON.parse(fs.readFileSync(LEAGUE_FILE, 'utf8')); } catch { return null; } }
+const saveLeague = l => writeAtomic(LEAGUE_FILE, JSON.stringify(l, null, 2), 0o600);
+
+function checkServer(url) {
+  const u = String(url || '').replace(/\/+$/, '');
+  if (!/^https:\/\//i.test(u) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(u)) {
+    throw new Error('the league address must start with https:// (or be http://localhost for testing)');
+  }
+  return u;
+}
+
+async function api(server, route, body, key) {
+  const headers = { 'content-type': 'application/json', 'user-agent': 'claude-usage-collector/' + VERSION };
+  if (key) headers.authorization = 'Bearer ' + key;
+  const res = await fetch(server + route, { method: 'POST', headers, body: JSON.stringify(body || {}), signal: AbortSignal.timeout(30000) });
+  let j = {};
+  try { j = await res.json(); } catch {}
+  if (!res.ok) { const e = new Error(j.error || ('HTTP ' + res.status)); e.status = res.status; throw e; }
+  return j;
+}
+
+async function link(serverArg, code) {
+  const server = checkServer(serverArg);
+  const j = await api(server, '/api/device/link', {
+    code: String(code).trim(), name: os.hostname().slice(0, 60), os: process.platform, version: VERSION,
+    member: memberName(), acct: accountFingerprint(), plan: detectPlan(),
+  });
+  // This computer's earlier connection to the same league is replaced, so its days aren't counted twice.
+  const prev = loadLeague();
+  if (prev && prev.key && prev.server === server && prev.deviceId !== j.deviceId) {
+    try { await api(server, '/api/device/unlink', {}, prev.key); } catch {}
+  }
+  saveLeague({ server, key: j.key, user: j.user, deviceId: j.deviceId, linkedAt: Date.now(), shareModels: j.shareModels !== false });
+  say(j.joined ? `Joined ${server} as ${j.user && j.user.name} (the name can be changed in Settings on the site).`
+    : `Linked to ${server} as ${j.user && j.user.name}.`);
+}
+
+// The Claude account profile Claude Code keeps in ~/.claude.json (the oauthAccount entry). What's used:
+// the plan and rate-limit tier (sent as the plan name), the display or first name (sent once, as the
+// suggested league name when joining), and the account id, which is only sent as a one-way SHA-256
+// fingerprint so the same person isn't counted twice. Nothing else in that file is read or sent.
+function claudeProfile() {
+  const files = [];
+  if (process.env.CLAUDE_CONFIG_DIR) files.push(path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json'));
+  files.push(path.join(os.homedir(), '.claude.json'));
+  for (const f of files) {
+    let a;
+    try { a = (JSON.parse(fs.readFileSync(f, 'utf8')) || {}).oauthAccount; } catch { continue; }
+    if (a && typeof a === 'object') return a;
+  }
+  return null;
+}
+function detectPlan() {
+  const a = claudeProfile();
+  if (!a) return null;
+  const type = String(a.organizationType || '').toLowerCase();
+  const tier = String(a.organizationRateLimitTier || a.userRateLimitTier || '').toLowerCase();
+  if (/max/.test(type + ' ' + tier)) return /20x/.test(tier) ? 'Max 20x' : 'Max 5x';
+  if (/(^|_)pro($|_)/.test(type)) return 'Pro';
+  if (/team/.test(type)) return 'Team';
+  if (/enterprise/.test(type)) return 'Enterprise';
+  if (/free/.test(type)) return 'Free';
+  return null;
+}
+// The name a new member starts with: their Claude display name, else their first name, else the
+// computer's user name. They can change it on the site.
+function memberName() {
+  const a = claudeProfile() || {};
+  const n = (typeof a.displayName === 'string' && a.displayName.trim()) || (typeof a.fullName === 'string' && a.fullName.trim().split(/\s+/)[0]);
+  if (n) return n.slice(0, 32);
+  try { return os.userInfo().username.slice(0, 32); } catch { return null; }
+}
+// A one-way fingerprint of the Claude account this computer is signed in to. The league uses it only to
+// stop one person's setup code from linking someone else's computer to their account.
+function accountFingerprint() {
+  const a = claudeProfile();
+  const id = a && typeof a.accountUuid === 'string' ? a.accountUuid : '';
+  return id ? require('crypto').createHash('sha256').update('token-league:' + id).digest('hex') : null;
+}
+
+function summary(payload, league, tools) {
+  const Model = require(MODEL_JS);
+  const M = Model.build(payload, Date.now());
+  const s = Model.leagueSummary(payload, M, { shareModels: !league || league.shareModels !== false });
+  s.plan = detectPlan();
+  s.acct = accountFingerprint();
+  if (tools && Object.keys(tools).length) s.tools = tools;
+  s.client = { version: VERSION, os: process.platform };
+  return s;
+}
+
+// A check-in code: the last 8 days of what an upload would send, gzipped (its CRC catches typos) and
+// base64url'd. It holds no device key; the site stores it under the signed-in member who pastes it.
+function checkinCode(body) {
+  const zlib = require('zlib');
+  const now = Date.now(), cutT = now - 8 * 864e5, cutD = new Date(now - 9 * 864e5).toISOString().slice(0, 10);
+  const ms = v => (typeof v === 'number' ? v : Date.parse(v));
+  const trim = p => Object.assign({}, p, {
+    days: (p.days || []).filter(d => d.d >= cutD),
+    weeks: (p.weeks || []).filter(w => ms(w.start) >= now - 15 * 864e5),
+    samples: (p.samples || []).filter(x => ms(x.t) >= cutT),
+    limitHits: (p.limitHits || []).filter(h => ms(h.t) >= cutT),
+  });
+  const out = trim(body);
+  if (body.tools) out.tools = Object.fromEntries(Object.entries(body.tools).map(([k, v]) => [k, trim(v)]));
+  out.code = { at: now, host: os.hostname().slice(0, 60) };
+  return 'TL1-' + zlib.gzipSync(Buffer.from(JSON.stringify(out)), { level: 9 }).toString('base64url');
+}
+function printCheckinCode(body, league) {
+  const where = league ? league.server : 'the Token League site';
+  console.log(`Check-in code (last 8 days of usage totals, no prompts or files). Sign in at ${where}, open "Check in by hand" and paste it there. It works for 7 days:
+
+${checkinCode(body)}
+`);
+}
+
+async function upload(payload, league, tools) {
+  const body = summary(payload, league, tools);
+  try {
+    const j = await api(league.server, '/api/upload', body, league.key);
+    if (typeof j.shareModels === 'boolean' && j.shareModels !== league.shareModels) { league.shareModels = j.shareModels; saveLeague(league); }
+    // A one-line nudge for the Claude scheduled task to pass on (streak, rank change, weekly recap).
+    if (j.nudge && body.samples.length) console.log('Token League: ' + String(j.nudge).slice(0, 200));
+    return `uploaded ${body.days.length} days, ${body.samples.length} readings${Object.entries(tools || {}).map(([k, v]) => `, ${k} ${v.days.length} days`).join('')}`;
+  } catch (e) {
+    if (e.status === 401) return 'upload refused: this computer was disconnected from the league (run --link again)';
+    return 'upload failed: ' + e.message;
+  }
+}
+
+// ---------- background job ----------
+const psq = s => "'" + String(s).replace(/'/g, "''") + "'";
+const xmlq = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function run(cmd, args, input) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', input });
+  return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || ''), error: r.error };
+}
+
+function install() {
+  const node = process.execPath, script = __filename;
+  if (IS_WIN) {
+    const ps = [
+      `$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${psq(`--headless "${node}" "${script}" --quiet`)} -WorkingDirectory ${psq(APPDIR)}`,
+      `$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 30)`,
+      `$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)`,
+      `Register-ScheduledTask -TaskName ${psq(JOB_NAME)} -Description ${psq('Collects Claude usage every 30 minutes and rebuilds ' + OUT_HTML)} -Action $a -Trigger $t -Settings $s -Force | Out-Null`,
+    ].join('; ');
+    const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps]);
+    if (!r.ok) throw new Error('could not create the scheduled task: ' + r.out.trim());
+    return `Windows Task Scheduler task "${JOB_NAME}" runs every 30 minutes while you're signed in.`;
+  }
+  if (IS_MAC) {
+    const plist = path.join(HOME, 'Library', 'LaunchAgents', JOB_ID + '.plist');
+    fs.mkdirSync(path.dirname(plist), { recursive: true });
+    fs.writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${JOB_ID}</string>
+  <key>ProgramArguments</key>
+  <array><string>${xmlq(node)}</string><string>${xmlq(script)}</string><string>--quiet</string></array>
+  <key>WorkingDirectory</key><string>${xmlq(APPDIR)}</string>
+  <key>StartInterval</key><integer>1800</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>${xmlq(path.join(DATADIR, 'launchd-error.log'))}</string>
+</dict>
+</plist>
+`);
+    const uid = process.getuid();
+    run('launchctl', ['bootout', `gui/${uid}/${JOB_ID}`]);
+    let r = run('launchctl', ['bootstrap', `gui/${uid}`, plist]);
+    if (!r.ok) r = run('launchctl', ['load', '-w', plist]);
+    if (!r.ok) throw new Error('could not load the launchd job: ' + r.out.trim());
+    return `launchd job ${JOB_ID} runs every 30 minutes while you're logged in (${plist}).`;
+  }
+  // Linux: a systemd user timer when available, otherwise a crontab line.
+  if (run('systemctl', ['--user', 'show-environment']).ok) {
+    const dir = path.join(XDG_CONFIG, 'systemd', 'user');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, UNIT + '.service'),
+      `[Unit]\nDescription=Claude usage collector\n\n[Service]\nType=oneshot\nWorkingDirectory=${APPDIR}\nExecStart="${node}" "${script}" --quiet\n`);
+    fs.writeFileSync(path.join(dir, UNIT + '.timer'),
+      `[Unit]\nDescription=Run the Claude usage collector every 30 minutes\n\n[Timer]\nOnCalendar=*:0/30\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`);
+    run('systemctl', ['--user', 'daemon-reload']);
+    const r = run('systemctl', ['--user', 'enable', '--now', UNIT + '.timer']);
+    if (!r.ok) throw new Error('could not enable the systemd timer: ' + r.out.trim());
+    return `systemd user timer ${UNIT}.timer runs every 30 minutes while you're logged in.`;
+  }
+  const cur = run('crontab', ['-l']);
+  if (cur.error) throw new Error('neither systemd nor crontab is available; run collect.js on a schedule yourself');
+  const lines = (cur.ok ? cur.out : '').split('\n').filter(l => l.trim() && !l.includes('# ' + UNIT));
+  lines.push(`*/30 * * * * "${node}" "${script}" --quiet >/dev/null 2>&1 # ${UNIT}`);
+  const w = run('crontab', ['-'], lines.join('\n') + '\n');
+  if (!w.ok) throw new Error('could not write the crontab: ' + w.out.trim());
+  return 'crontab entry runs the collector every 30 minutes.';
+}
+
+function uninstall() {
+  if (IS_WIN) {
+    run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Unregister-ScheduledTask -TaskName ${psq(JOB_NAME)} -Confirm:$false -ErrorAction SilentlyContinue`]);
+    return `Removed the "${JOB_NAME}" scheduled task.`;
+  }
+  if (IS_MAC) {
+    const plist = path.join(HOME, 'Library', 'LaunchAgents', JOB_ID + '.plist');
+    run('launchctl', ['bootout', `gui/${process.getuid()}/${JOB_ID}`]);
+    try { fs.unlinkSync(plist); } catch {}
+    return 'Removed the launchd job.';
+  }
+  run('systemctl', ['--user', 'disable', '--now', UNIT + '.timer']);
+  for (const ext of ['.timer', '.service']) { try { fs.unlinkSync(path.join(XDG_CONFIG, 'systemd', 'user', UNIT + ext)); } catch {} }
+  const cur = run('crontab', ['-l']);
+  if (cur.ok && cur.out.includes('# ' + UNIT)) run('crontab', ['-'], cur.out.split('\n').filter(l => !l.includes('# ' + UNIT)).join('\n'));
+  return 'Removed the background job.';
+}
+
+// ---------- main ----------
+async function main() {
+  fs.mkdirSync(DATADIR, { recursive: true });
+  const args = parseArgs(process.argv);
+  QUIET = !!args.quiet;
+  if (args.install) { say(install()); return; }
+  if (args.uninstall) { say(uninstall()); return; }
+  if (args.unlink) {
+    const l = loadLeague();
+    if (!l) { say('Not linked to a league.'); return; }
+    try { await api(l.server, '/api/device/unlink', {}, l.key); } catch (e) { say('(the league could not be told: ' + e.message + ')'); }
+    fs.unlinkSync(LEAGUE_FILE);
+    say('Disconnected from ' + l.server + '. Nothing more will be uploaded.');
+    return;
+  }
+  if (args.signin) {
+    const l = loadLeague();
+    if (!l) throw new Error('this computer is not linked to a league yet');
+    const j = await api(l.server, '/api/device/signin-link', args.finish ? { next: '/welcome' } : {}, l.key);
+    console.log(`Open this link within ${args.finish ? 'an hour' : '15 minutes'} to sign in as ${j.name} (works once):\n${j.url}`);
+    return;
+  }
+  // A profile suggestion (roles and one line on what you're working on), approved by you in the chat. The
+  // league keeps it as a draft that only you see until you save it on the site.
+  if (args.profile) {
+    const l = loadLeague();
+    if (!l) throw new Error('this computer is not linked to a league yet');
+    const p = args.profile;
+    const j = await api(l.server, '/api/device/profile', { roles: (s => s.split(s.includes(',') ? ',' : /\s+/))(String(p.roles || '')).map(x => x.trim()).filter(Boolean), about: p.about || '' }, l.key);
+    console.log(`Sent as a draft that only you can see. To review and save it, open this link (it signs you in, works once, for an hour):\n${j.url}`);
+    return;
+  }
+  if (args.link) await link(args.link.server, args.link.code);
+
+  const t0 = Date.now();
+  let state = loadState();
+  if (args.full) {
+    const keep = { samples: state.samples, anchors: state.anchors, limitHits: state.limitHits };
+    state = Object.assign(emptyState(), keep);
+  }
+  for (const s of args.samples) state.samples[s.t] = s;
+  if (args.anchorWeek) state.anchors.weeklyResetAt = args.anchorWeek;
+
+  const files = transcriptFiles();
+  let added = 0;
+  for (const f of files) added += scanFile(state, f);
+  const samplesAdded = mergeAppSamples(state);
+  const cx = scanCodex(state);
+  delete state.gemini; // Gemini CLI support was removed in 2.6.0 (Google ended its sign-in for individuals)
+  saveState(state);
+  const payload = buildPayload(state);
+  render(payload);
+  const league = loadLeague();
+  const share = !league || league.shareModels !== false;
+  const tools = {};
+  const codex = codexSummary(state.codex, share);
+  if (codex) tools.codex = codex;
+  if (args.preview) { console.log(JSON.stringify(summary(payload, league, tools), null, 2)); return; }
+  if (args.code) { printCheckinCode(summary(payload, league, tools), league); return; }
+  let up = '';
+  if (league && !args.noUpload) up = ', ' + await upload(payload, league, tools);
+  log(`scanned ${files.length} files, +${added} messages, +${samplesAdded} app samples${args.samples.length ? ', +' + args.samples.length + ' reading' : ''}${cx.files ? `, Codex: ${cx.files} files, +${cx.added} replies` : ''}${up}, ${Date.now() - t0} ms`);
+  if (args.link) say('Dashboard: ' + OUT_HTML);
+}
+
+main().catch(e => { log('ERROR ' + (e && e.message || e)); if (!QUIET) console.error('Error: ' + (e && e.message || e)); process.exitCode = 1; });

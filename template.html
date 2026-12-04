@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Usage Monitor</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,.10); --wash: rgba(11,11,11,.04);
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --other: #b5b3ab;
+  --accent: #2a78d6; --track: #cde2fb; --warning: #fab219; --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,.10); --wash: rgba(255,255,255,.05);
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --other: #5b5a55;
+    --accent: #3987e5; --track: #0d366b;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,.10); --wash: rgba(255,255,255,.05);
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --other: #5b5a55;
+  --accent: #3987e5; --track: #0d366b;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--ink); }
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 24px 16px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 16px; }
+h1 { font-size: 22px; font-weight: 600; margin: 0; }
+h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.sub { color: var(--ink2); font-size: 13px; }
+.muted { color: var(--muted); }
+.banner { border: 1px solid var(--border); border-left: 3px solid var(--warning); background: var(--surface); padding: 10px 12px; border-radius: 8px; margin-bottom: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile, .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.tile { padding: 14px 16px; }
+.tile .label { color: var(--ink2); font-size: 13px; display: flex; justify-content: space-between; gap: 8px; }
+.tile .tag { color: var(--muted); font-size: 12px; }
+.tile .value { font-size: 30px; font-weight: 600; margin: 4px 0 6px; letter-spacing: -0.01em; }
+.tile .meta { color: var(--ink2); font-size: 12.5px; }
+.meter { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; margin: 2px 0 8px; }
+.meter > div { height: 100%; border-radius: 4px; background: var(--accent); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin: 4px 0 16px; }
+.filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.filter > span { color: var(--ink2); font-size: 13px; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 8px; padding: 2px; background: var(--surface); }
+.seg button { font: inherit; font-size: 13px; color: var(--ink2); background: none; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.seg button:hover { background: var(--wash); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); font-weight: 600; }
+.seg button:focus-visible, .hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.card { padding: 16px; margin-bottom: 16px; }
+.card-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
+.card-head p { margin: 2px 0 0; color: var(--ink2); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink2); margin: 4px 0 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--muted); font-size: 11px; font-family: inherit; }
+.chart .reflabel { fill: var(--ink2); }
+.empty { color: var(--muted); padding: 40px 0; text-align: center; }
+.tip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 4px 16px rgba(0,0,0,.12); min-width: 170px; max-width: 300px; display: none; }
+.tip .t { color: var(--ink2); margin-bottom: 4px; }
+.tip .row { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.tip .row b { font-weight: 600; min-width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+.tip .row i { display: inline-block; width: 10px; height: 2px; border-radius: 1px; flex: none; }
+.tip .row span { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; }
+.tip hr { border: 0; border-top: 1px solid var(--border); margin: 6px 0; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px 28px; }
+.blist { display: grid; grid-template-columns: minmax(80px, 140px) 1fr auto; gap: 6px 10px; align-items: center; font-size: 13px; }
+.blist .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.blist .bar { height: 10px; background: var(--accent); border-radius: 0 4px 4px 0; min-width: 2px; }
+.blist .val { color: var(--ink2); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+h3 { font-size: 13px; font-weight: 600; color: var(--ink2); margin: 0 0 10px; }
+.insight { margin: 14px 0 0; color: var(--ink2); font-size: 13px; }
+details { margin-top: 10px; }
+summary { cursor: pointer; color: var(--ink2); font-size: 13px; }
+.tablewrap { overflow-x: auto; margin-top: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap; font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--ink2); font-weight: 600; }
+.how { color: var(--ink2); font-size: 13px; }
+.how p { margin: 6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Claude usage</h1>
+    <div class="sub" id="updated"></div>
+  </header>
+  <div id="banner"></div>
+  <section class="tiles" id="tiles"></section>
+
+  <div class="filters" id="filters"></div>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Official limit readings</h2>
+        <p>The real percentages from your Claude plan, each time one was recorded.</p>
+      </div>
+    </div>
+    <div class="legend" id="readLegend"></div>
+    <div class="chart" id="readChart"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2 id="usageTitle">Usage by period</h2>
+        <p id="usageSub"></p>
+      </div>
+    </div>
+    <div class="legend" id="usageLegend"></div>
+    <div class="chart" id="usageChart"></div>
+    <details id="tableDetails"><summary>Show as table</summary><div class="tablewrap" id="usageTable"></div></details>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Where it went</h2><p id="whereSub"></p></div></div>
+    <div class="cols">
+      <div><h3>By model</h3><div class="blist" id="byModel"></div></div>
+      <div><h3>By project</h3><div class="blist" id="byProject"></div></div>
+      <div><h3>By token type</h3><div class="blist" id="byType"></div></div>
+    </div>
+    <p class="insight" id="insight"></p>
+  </section>
+
+  <section class="card how">
+    <h2>How this works</h2>
+    <div id="how"></div>
+  </section>
+</main>
+<div class="tip" id="tip" role="tooltip"></div>
+
+<script>/*__USAGE_MODEL__*/</script>
+<script>
+const D = /*__USAGE_DATA__*/null;
+(function () {
+  'use strict';
+  if (!D) { document.querySelector('main').textContent = 'No data yet. Run: node collect.js'; return; }
+
+  // ---------- constants & helpers ----------
+  const H = 36e5, DAY = 864e5, WEEK = 7 * DAY, H5 = 5 * H;
+  const NOW = Date.now();
+  const SLOTS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7'];
+  const $ = id => document.getElementById(id);
+  const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const NS = 'http://www.w3.org/2000/svg';
+  function svg(tag, attrs, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function el(tag, props, parent) {
+    const e = document.createElement(tag);
+    if (props) for (const k in props) {
+      if (k === 'text') e.textContent = props[k];
+      else e.setAttribute(k, props[k]);
+    }
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  const fmtMoney = v => v >= 1000 ? '$' + Math.round(v).toLocaleString('en-US') : v >= 10 ? '$' + v.toFixed(0) : '$' + v.toFixed(2);
+  const fmtMoneyAxis = (v, max) => max >= 10000 ? '$' + (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'K' : '$' + Math.round(v).toLocaleString('en-US');
+  function fmtTok(v) {
+    if (v >= 1e9) return (v / 1e9).toFixed(v >= 1e10 ? 0 : 1) + 'B';
+    if (v >= 1e6) return (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + 'M';
+    if (v >= 1e3) return (v / 1e3).toFixed(v >= 1e4 ? 0 : 1) + 'K';
+    return String(Math.round(v));
+  }
+  const fmtPct = v => v == null || !isFinite(v) ? '—' : (v > 0 && v < 1 ? '<1%' : (v < 10 ? v.toFixed(1) : v.toFixed(0)) + '%');
+  const dShort = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const tShort = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const hh = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+  const wdTime = t => new Date(t).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const dtShort = t => dShort(t) + ', ' + tShort(t);
+  function ago(t) {
+    const m = Math.round((NOW - t) / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return m + ' min ago';
+    const h = Math.round(m / 60);
+    if (h < 48) return h + ' h ago';
+    return Math.round(h / 24) + ' days ago';
+  }
+  function niceScale(v, n) {
+    if (!(v > 0)) return { max: 1, step: 0.25 };
+    const raw = v / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag;
+    const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+    return { max: Math.ceil(v / step - 1e-9) * step, step };
+  }
+  function modelName(m) {
+    const fast = / \(fast\)$/.test(m);
+    const parts = m.replace(/ \(fast\)$/, '').replace(/^claude-/, '').split('-');
+    const fam = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
+    const ver = parts.slice(1).filter(p => /^\d+$/.test(p) && p.length < 4).join('.');
+    return fam + (ver ? ' ' + ver : '') + (fast ? ' fast' : '');
+  }
+
+  // ---------- data (shared with the league upload: usage-model.js) ----------
+  const { rows, samples, hits, firstT, weekStart, blocks, blockAt, sumRange, calib, anchorKnown } = UsageModel.build(D, NOW);
+
+  // ---------- series (fixed colors per entity, by all-time total) ----------
+  function seriesOrder(field) {
+    const tot = {};
+    for (const r of rows) tot[r[field]] = (tot[r[field]] || 0) + r.c;
+    const order = Object.keys(tot).map(Number).sort((a, b) => tot[b] - tot[a]);
+    const color = {}, slot = {};
+    order.forEach((k, idx) => { slot[k] = idx < SLOTS.length ? idx : -1; color[k] = idx < SLOTS.length ? css(SLOTS[idx]) : css('--other'); });
+    return { order, color, slot };
+  }
+  const nameOf = { m: k => modelName(D.models[k]), p: k => D.projects[k] };
+
+  // ---------- state ----------
+  const state = { range: '30', period: 'week', measure: 'pct', split: 'm' };
+  try {
+    const h = new URLSearchParams(location.hash.slice(1));
+    for (const k of Object.keys(state)) if (h.get(k)) state[k] = h.get(k);
+  } catch (e) {}
+  const saveState = () => { try { history.replaceState(null, '', '#' + new URLSearchParams(state)); } catch (e) {} };
+  const rangeFrom = () => state.range === 'all' ? Math.min(firstT, samples.length ? samples[0].t : NOW) : NOW - (+state.range) * DAY;
+
+  // ---------- tooltip ----------
+  const tip = $('tip');
+  function showTip(evt, build) {
+    tip.replaceChildren();
+    build(tip);
+    tip.style.display = 'block';
+    const r = tip.getBoundingClientRect();
+    let x = evt.clientX + 14, y = evt.clientY + 14;
+    if (x + r.width > innerWidth - 8) x = evt.clientX - r.width - 14;
+    if (y + r.height > innerHeight - 8) y = Math.max(8, evt.clientY - r.height - 14);
+    tip.style.left = Math.max(8, x) + 'px'; tip.style.top = y + 'px';
+  }
+  const hideTip = () => { tip.style.display = 'none'; };
+  function tipRow(parent, color, value, label) {
+    const row = el('div', { class: 'row' }, parent);
+    const key = el('i', null, row); key.style.background = color || 'transparent';
+    el('b', { text: value }, row);
+    el('span', { text: label }, row);
+  }
+
+  // ---------- header, banner, tiles ----------
+  function renderHeader() {
+    $('updated').textContent = 'Updated ' + dtShort(D.generatedAt) + ' · collects every 30 min · page reloads every 10 min';
+    const ban = $('banner'); ban.replaceChildren();
+    if (NOW - D.generatedAt > 2 * H) {
+      el('div', { class: 'banner', text: 'This data is from ' + ago(D.generatedAt) + '. The background collector may not be running: run “node collect.js” in the claude-usage-monitor folder, or check the “Claude Usage Monitor” task in Task Scheduler.' }, ban);
+    }
+  }
+
+  function tile(parent, o) {
+    const t = el('div', { class: 'tile' }, parent);
+    const l = el('div', { class: 'label' }, t);
+    el('span', { text: o.label }, l);
+    if (o.tag) el('span', { class: 'tag', text: o.tag }, l);
+    el('div', { class: 'value', text: o.value }, t);
+    if (o.pct != null) {
+      const m = el('div', { class: 'meter', role: 'img', 'aria-label': o.label + ' ' + fmtPct(o.pct) }, t);
+      const f = el('div', null, m);
+      f.style.width = Math.max(0, Math.min(100, o.pct)) + '%';
+      f.style.background = o.pct >= 90 ? css('--critical') : o.pct >= 70 ? css('--warning') : css('--accent');
+    }
+    el('div', { class: 'meta', text: o.meta }, t);
+  }
+
+  // Official % used in one window, counting through resets used inside it: each drop starts a new stretch
+  // and the stretches add up (100%, a reset, then 100% again is 200%). A drop itself never counts as use.
+  function climbed(vals) {
+    let total = 0, base = 0, top = null, resets = 0;
+    for (const v of vals) {
+      if (top != null && v < top - 2) { total += top - base; base = top = v; resets++; }
+      else if (top == null || v > top) top = v;
+    }
+    return top == null ? null : { used: Math.round(total + top - base), resets };
+  }
+
+  function renderTiles() {
+    const box = $('tiles'); box.replaceChildren();
+    const ws = weekStart(NOW), we = ws + WEEK;
+    const lastW = samples.filter(s => s.sd != null).pop();
+    if (lastW && lastW.t >= ws) {
+      const wu = anchorKnown ? climbed(samples.filter(s => s.sd != null && s.t >= ws).map(s => s.sd)) : null;
+      tile(box, { label: 'Weekly limit', tag: 'official', value: lastW.sd + '%', pct: lastW.sd,
+        meta: (wu && wu.resets ? wu.used + '% used this week, counting ' + (wu.resets > 1 ? wu.resets + ' resets' : 'a reset') + ' · ' : '') + 'Read ' + ago(lastW.t) + ' · resets ' + wdTime(lastW.rw || we) });
+    } else {
+      tile(box, { label: 'Weekly limit', tag: 'official', value: '—', meta: 'No reading since the weekly reset · resets ' + wdTime(we) });
+    }
+    const last5 = samples.filter(s => s.fh != null).pop();
+    const live5 = last5 && (last5.r5 ? last5.r5 > NOW : NOW - last5.t < H5);
+    if (live5) {
+      tile(box, { label: '5-hour limit', tag: 'official', value: last5.fh + '%', pct: last5.fh,
+        meta: 'Read ' + ago(last5.t) + (last5.r5 ? ' · resets ' + tShort(last5.r5) : '') });
+    } else {
+      tile(box, { label: '5-hour limit', tag: 'official', value: '—', meta: last5 ? 'Window has reset since the last reading (' + ago(last5.t) + ')' : 'No reading yet' });
+    }
+    const wk = sumRange(ws, NOW + 1);
+    tile(box, { label: 'This week on this PC', tag: 'estimate', value: fmtMoney(wk.c),
+      meta: (calib.week ? '≈ ' + fmtPct(wk.c / calib.week * 100) + ' of a week · ' : '') + fmtTok(wk.tok) + ' tokens' });
+    const b = blockAt(NOW);
+    if (b) {
+      const s5 = sumRange(b.start, NOW + 1);
+      tile(box, { label: 'Current 5-hour window, this PC', tag: 'estimate', value: fmtMoney(s5.c),
+        meta: (calib.five ? '≈ ' + fmtPct(s5.c / calib.five * 100) + ' of a window · ' : '') + hh(b.start) + '–' + hh(b.end) });
+    } else {
+      tile(box, { label: 'Current 5-hour window, this PC', tag: 'estimate', value: '$0', meta: 'No Claude Code activity in the last 5 hours' });
+    }
+  }
+
+  // ---------- filters (one row, scoping everything below) ----------
+  function renderFilters() {
+    const box = $('filters'); box.replaceChildren();
+    const groups = [
+      ['Range', 'range', [['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All']]],
+      ['Period', 'period', [['5h', '5-hour windows'], ['day', 'Days'], ['week', 'Weeks']]],
+      ['Show', 'measure', [['pct', '% of limit'], ['usd', 'API $'], ['tok', 'Tokens']]],
+      ['Split by', 'split', [['m', 'Model'], ['p', 'Project']]],
+    ];
+    for (const [label, key, opts] of groups) {
+      const f = el('div', { class: 'filter' }, box);
+      el('span', { text: label }, f);
+      const seg = el('div', { class: 'seg', role: 'group', 'aria-label': label }, f);
+      for (const [v, t] of opts) {
+        const b = el('button', { type: 'button', text: t, 'aria-pressed': String(state[key] === v) }, seg);
+        b.addEventListener('click', () => { state[key] = v; saveState(); renderAll(); });
+      }
+    }
+  }
+
+  // ---------- readings chart ----------
+  function renderReadings() {
+    const host = $('readChart'); host.replaceChildren();
+    const leg = $('readLegend'); leg.replaceChildren();
+    const from = rangeFrom(), to = NOW;
+    const ss = samples.filter(s => s.t >= from && s.t <= to);
+    const hs = hits.filter(h => h.t >= from && h.t <= to);
+    const cW = css('--s1'), c5 = css('--s2'), cHit = css('--critical');
+    const legItem = (draw, text) => { const s = el('span', null, leg); const k = svg('svg', { width: 18, height: 10 }, s); draw(k); el('span', { text }, s); };
+    legItem(k => { svg('line', { x1: 0, y1: 5, x2: 18, y2: 5, stroke: cW, 'stroke-width': 2 }, k); svg('circle', { cx: 9, cy: 5, r: 4, fill: cW }, k); }, 'Weekly limit %');
+    legItem(k => svg('circle', { cx: 9, cy: 5, r: 4, fill: c5 }, k), '5-hour limit %');
+    legItem(k => svg('path', { d: 'M4,1 L14,1 L9,9 Z', fill: cHit }, k), 'Limit hit');
+    if (!ss.length && !hs.length) { el('div', { class: 'empty', text: 'No official readings in this range.' }, host); return; }
+
+    const W = host.clientWidth || 800, Hh = 240, m = { l: 40, r: 12, t: 16, b: 26 };
+    const pw = W - m.l - m.r, ph = Hh - m.t - m.b;
+    const x = t => m.l + (t - from) / (to - from) * pw;
+    const y = v => m.t + ph - v / 100 * ph;
+    const g = svg('svg', { viewBox: `0 0 ${W} ${Hh}`, height: Hh, role: 'img', 'aria-label': 'Official limit readings over time' }, host);
+    for (let w = weekStart(from) + WEEK; w < to; w += WEEK) {
+      svg('line', { x1: x(w), x2: x(w), y1: m.t, y2: m.t + ph, stroke: css('--grid'), 'stroke-width': 1 }, g);
+    }
+    for (const v of [0, 25, 50, 75, 100]) {
+      svg('line', { x1: m.l, x2: m.l + pw, y1: y(v), y2: y(v), stroke: v === 0 ? css('--axis') : css('--grid'), 'stroke-width': 1 }, g);
+      const tx = svg('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, g); tx.textContent = v + '%';
+    }
+    const span = to - from, stepDays = span <= 8 * DAY ? 1 : span <= 31 * DAY ? 7 : span <= 92 * DAY ? 14 : 30;
+    { const d = new Date(from); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 1);
+      let lastX = -1e9;
+      for (; d.getTime() < to; d.setDate(d.getDate() + stepDays)) {
+        const px = x(d.getTime()); if (px - lastX < 60) continue; lastX = px;
+        const tx = svg('text', { x: px, y: Hh - 6, 'text-anchor': 'middle' }, g); tx.textContent = dShort(d.getTime());
+      } }
+    // weekly line, broken at weekly resets and at any drop inside a week
+    const segs = []; let cur = null, prevW = null, prevV = null;
+    for (const s of ss) {
+      if (s.sd == null) continue;
+      const w = weekStart(s.t);
+      if (!cur || w !== prevW || s.sd < prevV - 2) { cur = []; segs.push(cur); }
+      cur.push(s); prevW = w; prevV = s.sd;
+    }
+    for (const sg of segs) if (sg.length > 1) {
+      svg('polyline', { points: sg.map(s => x(s.t) + ',' + y(s.sd)).join(' '), fill: 'none', stroke: cW, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, g);
+    }
+    const surf = css('--surface');
+    const pts = [];
+    for (const s of ss) {
+      if (s.fh != null) { svg('circle', { cx: x(s.t), cy: y(s.fh), r: 4, fill: c5, stroke: surf, 'stroke-width': 2 }, g); pts.push({ px: x(s.t), py: y(s.fh), s }); }
+      if (s.sd != null) { svg('circle', { cx: x(s.t), cy: y(s.sd), r: 4, fill: cW, stroke: surf, 'stroke-width': 2 }, g); pts.push({ px: x(s.t), py: y(s.sd), s }); }
+    }
+    for (const h of hs) {
+      const px = x(h.t);
+      svg('path', { d: `M${px - 6},${m.t - 12} L${px + 6},${m.t - 12} L${px},${m.t - 2} Z`, fill: cHit, stroke: surf, 'stroke-width': 1 }, g);
+      pts.push({ px, py: m.t - 7, h });
+    }
+    const cross = svg('line', { y1: m.t, y2: m.t + ph, stroke: css('--axis'), 'stroke-width': 1, visibility: 'hidden' }, g);
+    const hit = svg('rect', { x: m.l, y: 0, width: pw, height: Hh, fill: 'transparent' }, g);
+    hit.addEventListener('pointermove', e => {
+      const bb = g.getBoundingClientRect(), sx = W / bb.width;
+      const px = (e.clientX - bb.left) * sx, py = (e.clientY - bb.top) * sx;
+      let best = null, bd = 900;
+      for (const p of pts) { const d = (p.px - px) ** 2 + ((p.py - py) ** 2) / 4; if (d < bd) { bd = d; best = p; } }
+      if (!best) { hideTip(); cross.setAttribute('visibility', 'hidden'); return; }
+      cross.setAttribute('x1', best.px); cross.setAttribute('x2', best.px); cross.setAttribute('visibility', 'visible');
+      showTip(e, t => {
+        if (best.h) {
+          el('div', { class: 't', text: dtShort(best.h.t) }, t);
+          tipRow(t, cHit, '⚠', (best.h.type === 'seven_day' ? 'Weekly' : best.h.type === 'five_hour' ? '5-hour' : best.h.type) + ' limit hit');
+          if (best.h.resetsAt) el('div', { class: 't', text: 'Reset at ' + dtShort(best.h.resetsAt) }, t);
+        } else {
+          const s = best.s;
+          el('div', { class: 't', text: dtShort(s.t) + (s.src === 'app' ? ' · saved by the app' : ' · snapshot') }, t);
+          if (s.sd != null) tipRow(t, cW, s.sd + '%', 'weekly limit');
+          if (s.fh != null) tipRow(t, c5, s.fh + '%', '5-hour limit');
+        }
+      });
+    });
+    hit.addEventListener('pointerleave', () => { hideTip(); cross.setAttribute('visibility', 'hidden'); });
+  }
+
+  // ---------- usage by period ----------
+  function buildPeriods() {
+    const from = rangeFrom(), to = NOW + 1;
+    const out = [];
+    if (state.period === 'week') {
+      for (let s = weekStart(from); s < to; s += WEEK) out.push({ start: s, end: s + WEEK });
+    } else if (state.period === 'day') {
+      const d = new Date(from); d.setHours(0, 0, 0, 0);
+      while (d.getTime() < to) { const s = d.getTime(); d.setDate(d.getDate() + 1); out.push({ start: s, end: d.getTime() }); }
+    } else {
+      for (const b of blocks) if (b.end > from && b.start < to) out.push({ start: b.start, end: b.end });
+    }
+    const lim = state.period === '5h' ? calib.five : calib.week;
+    for (const p of out) {
+      p.sum = sumRange(p.start, p.end);
+      const inP = samples.filter(s => s.t >= p.start && s.t < p.end);
+      const key = state.period === 'week' ? 'sd' : state.period === '5h' ? 'fh' : null;
+      const v = key ? inP.filter(s => s[key] != null).map(s => s[key]) : [];
+      // Weeks with a known reset time add up resets used mid-week; elsewhere a drop may be the real reset.
+      const u = key === 'sd' && anchorKnown ? climbed(v) : (v.length ? { used: Math.max(...v), resets: 0 } : null);
+      p.official = u ? u.used : null;
+      p.resets = u ? u.resets : 0;
+      const want = state.period === 'week' ? 'seven_day' : state.period === '5h' ? 'five_hour' : null;
+      p.hits = [...new Set(hits.filter(h => h.t >= p.start && h.t < p.end && (!want || h.type === want)).map(h => h.type))];
+      p.hit = p.hits.length > 0;
+      p.pct = lim ? p.sum.c / lim * 100 : null;
+    }
+    return out;
+  }
+
+  function periodLabel(p) {
+    if (state.period === 'week') return dShort(p.start) + ' – ' + dShort(p.end);
+    if (state.period === 'day') return new Date(p.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    return dShort(p.start) + ', ' + hh(p.start) + '–' + hh(p.end);
+  }
+
+  function renderUsage() {
+    const host = $('usageChart'); host.replaceChildren();
+    const leg = $('usageLegend'); leg.replaceChildren();
+    let measure = state.measure;
+    const lim = state.period === '5h' ? calib.five : calib.week;
+    if (measure === 'pct' && !lim) measure = 'usd';
+    const periods = buildPeriods();
+    const field = state.split;
+    const ser = seriesOrder(field);
+    const per = { week: 'week', day: 'day', '5h': '5-hour window' }[state.period];
+    $('usageTitle').textContent = 'Usage per ' + per;
+    const subs = {
+      pct: state.period === 'day' ? 'Each day as an estimated share of a full week. The line marks an even pace (1/7 of a week per day).'
+        : 'This PC’s usage as an estimated % of the ' + (state.period === '5h' ? '5-hour' : 'weekly') + ' limit. Dots show the highest official reading in that period.',
+      usd: 'Usage weighted by API list prices (what it would cost on the API), so models and cache reads count roughly the way limits do.',
+      tok: 'All tokens, including cache reads (re-reading earlier context), which are most of the volume.',
+    };
+    $('usageSub').textContent = subs[measure];
+
+    const valOf = (p, k) => {
+      if (measure === 'tok') return field === 'm' ? (p.sum.byMt[k] || 0) : (p.sum.byPt[k] || 0);
+      const c = field === 'm' ? (p.sum.byM[k] || 0) : (p.sum.byP[k] || 0);
+      return measure === 'usd' ? c : c / lim * 100;
+    };
+    const totalOf = p => measure === 'tok' ? p.sum.tok : measure === 'usd' ? p.sum.c : p.pct;
+    const fmtV = v => measure === 'tok' ? fmtTok(v) : measure === 'usd' ? fmtMoney(v) : fmtPct(v);
+
+    const present = new Set();
+    for (const p of periods) for (const k of Object.keys(field === 'm' ? p.sum.byM : p.sum.byP)) present.add(+k);
+    const shown = ser.order.filter(k => present.has(k) && ser.slot[k] >= 0);
+    const hasOther = ser.order.some(k => present.has(k) && ser.slot[k] < 0);
+    const legItem = (color, text, kind) => {
+      const s = el('span', null, leg); const k = svg('svg', { width: 12, height: 12 }, s);
+      if (kind === 'line') svg('line', { x1: 0, y1: 6, x2: 12, y2: 6, stroke: color, 'stroke-width': 2 }, k);
+      else if (kind === 'dot') svg('circle', { cx: 6, cy: 6, r: 4, fill: color }, k);
+      else if (kind === 'tri') svg('path', { d: 'M1,2 L11,2 L6,10 Z', fill: color }, k);
+      else svg('rect', { x: 1, y: 1, width: 10, height: 10, rx: 2, fill: color }, k);
+      el('span', { text }, s);
+    };
+    if (shown.length + (hasOther ? 1 : 0) > 1) {
+      for (const k of shown) legItem(ser.color[k], nameOf[field](k));
+      if (hasOther) legItem(css('--other'), 'Other');
+    }
+    const showOfficial = measure === 'pct' && state.period !== 'day' && periods.some(p => p.official != null);
+    if (showOfficial) legItem(css('--ink'), 'Official reading (peak)', 'dot');
+    if (periods.some(p => p.hit)) legItem(css('--critical'), 'Limit hit', 'tri');
+    if (measure === 'pct') legItem(css('--ink2'), state.period === 'day' ? 'Even pace' : '100% (estimated)', 'line');
+
+    renderTable(periods, fmtV);
+    if (!periods.length || periods.every(p => p.sum.n === 0)) { el('div', { class: 'empty', text: 'No usage in this range.' }, host); return; }
+
+    const W = host.clientWidth || 800, Hh = 300, m = { l: 48, r: 12, t: 18, b: 40 };
+    const pw = W - m.l - m.r, ph = Hh - m.t - m.b;
+    const refV = measure === 'pct' ? (state.period === 'day' ? 100 / 7 : 100) : null;
+    const maxV = Math.max(...periods.map(totalOf), refV || 0, ...(showOfficial ? periods.map(p => p.official || 0) : [0]));
+    const sc = niceScale(maxV * 1.04, 4);
+    const y = v => m.t + ph - v / sc.max * ph;
+    const g = svg('svg', { viewBox: `0 0 ${W} ${Hh}`, height: Hh, role: 'img', 'aria-label': $('usageTitle').textContent }, host);
+    for (let v = 0; v <= sc.max + 1e-9; v += sc.step) {
+      svg('line', { x1: m.l, x2: m.l + pw, y1: y(v), y2: y(v), stroke: v === 0 ? css('--axis') : css('--grid'), 'stroke-width': 1 }, g);
+      const tx = svg('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, g);
+      tx.textContent = measure === 'usd' ? fmtMoneyAxis(v, sc.max) : measure === 'tok' ? fmtTok(v) : Math.round(v) + '%';
+    }
+    const n = periods.length, band = pw / n;
+    const bw = Math.max(2, Math.min(24, band - 2));
+    const surf = css('--surface');
+    const labelEvery = Math.max(1, Math.ceil(60 / band));
+    let lastDate = '';
+    if (refV != null) {
+      svg('line', { x1: m.l, x2: m.l + pw, y1: y(refV), y2: y(refV), stroke: css('--ink2'), 'stroke-width': 1 }, g);
+    }
+    periods.forEach((p, idx) => {
+      const cx = m.l + band * idx + band / 2, x0 = cx - bw / 2;
+      // stacked segments, biggest entity at the bottom, 2px surface gaps between them
+      const parts = [];
+      for (const k of ser.order) { const v = valOf(p, k); if (v > 0) parts.push({ k, v, color: ser.color[k] }); }
+      const visible = parts.filter(pt => pt.v / sc.max * ph >= 0.4);
+      let base = y(0);
+      visible.forEach((pt, j) => {
+        const h = pt.v / sc.max * ph;
+        const top = base - h;
+        const isTop = j === visible.length - 1;
+        const r = isTop ? Math.min(4, h, bw / 2) : 0;
+        const d = r ? `M${x0},${base}V${top + r}A${r},${r} 0 0 1 ${x0 + r},${top}H${x0 + bw - r}A${r},${r} 0 0 1 ${x0 + bw},${top + r}V${base}Z`
+                    : `M${x0},${base}V${top}H${x0 + bw}V${base}Z`;
+        svg('path', { d, fill: pt.color }, g);
+        if (!isTop && h > 3) { svg('rect', { x: x0, y: top - 2, width: bw, height: 2, fill: surf }, g); base = top - 2; }
+        else base = top;
+      });
+      if (showOfficial && p.official != null) {
+        svg('circle', { cx, cy: y(p.official), r: 4, fill: css('--ink'), stroke: surf, 'stroke-width': 2 }, g);
+      }
+      if (p.hit) svg('path', { d: `M${cx - 5},${m.t - 14} L${cx + 5},${m.t - 14} L${cx},${m.t - 6} Z`, fill: css('--critical') }, g);
+      if (idx % labelEvery === 0) {
+        const tx = svg('text', { x: cx, y: Hh - 22, 'text-anchor': 'middle' }, g);
+        if (state.period === '5h') {
+          tx.textContent = hh(p.start);
+          const ds = dShort(p.start);
+          if (ds !== lastDate) { const t2 = svg('text', { x: cx, y: Hh - 8, 'text-anchor': 'middle' }, g); t2.textContent = ds; lastDate = ds; }
+        } else {
+          tx.textContent = dShort(p.start);
+          if (state.period === 'day') {
+            const t2 = svg('text', { x: cx, y: Hh - 8, 'text-anchor': 'middle' }, g);
+            t2.textContent = new Date(p.start).toLocaleDateString('en-US', { weekday: 'short' });
+          }
+        }
+      }
+      const hit = svg('rect', { x: m.l + band * idx, y: m.t - 16, width: band, height: ph + 16, fill: 'transparent', class: 'hit', tabindex: 0,
+        'aria-label': periodLabel(p) + ': ' + fmtV(totalOf(p)) }, g);
+      const show = e => showTip(e, t => {
+        el('div', { class: 't', text: periodLabel(p) }, t);
+        tipRow(t, null, fmtV(totalOf(p)), measure === 'pct' ? (state.period === 'day' ? 'of a week (est.)' : 'of limit (est.)') : 'total');
+        if (p.official != null && state.period !== 'day') tipRow(t, css('--ink'), p.official + '%', p.resets ? 'official, counting ' + (p.resets > 1 ? p.resets + ' resets' : 'a reset') + ' used mid-week' : 'official peak reading');
+        for (const ty of p.hits) tipRow(t, css('--critical'), '⚠', (ty === 'seven_day' ? 'weekly' : ty === 'five_hour' ? '5-hour' : ty) + ' limit hit');
+        if (measure !== 'usd') tipRow(t, null, fmtMoney(p.sum.c), 'API-equivalent');
+        if (measure !== 'tok') tipRow(t, null, fmtTok(p.sum.tok), 'tokens');
+        if (parts.length) {
+          el('hr', null, t);
+          const top = parts.slice().sort((a, b) => b.v - a.v).slice(0, 6);
+          for (const pt of top) tipRow(t, pt.color, fmtV(pt.v), nameOf[field](pt.k));
+          if (parts.length > 6) el('div', { class: 't', text: '+ ' + (parts.length - 6) + ' more' }, t);
+        }
+      });
+      hit.addEventListener('pointermove', show);
+      hit.addEventListener('pointerleave', hideTip);
+      hit.addEventListener('focus', () => { const bb = hit.getBoundingClientRect(); show({ clientX: bb.left + bb.width / 2, clientY: bb.top + 20 }); });
+      hit.addEventListener('blur', hideTip);
+    });
+    if (refV != null) {
+      const tx = svg('text', { x: m.l + pw, y: y(refV) - 5, 'text-anchor': 'end', class: 'reflabel' }, g);
+      tx.textContent = state.period === 'day' ? 'even pace' : '100% (est.)';
+    }
+  }
+
+  function renderTable(periods, fmtV) {
+    const host = $('usageTable'); host.replaceChildren();
+    const tb = el('table', null, host);
+    const head = el('tr', null, el('thead', null, tb));
+    const cols = ['Period', state.period === 'day' ? 'Est. % of week' : 'Est. % of limit', 'Official peak', 'API $', 'Input', 'Output', 'Cache write', 'Cache read', 'Responses'];
+    for (const c of cols) el('th', { text: c }, head);
+    const body = el('tbody', null, tb);
+    for (const p of periods.slice().reverse()) {
+      const tr = el('tr', null, body);
+      const off = p.official != null ? p.official + '%' : '';
+      const cells = [periodLabel(p), fmtPct(p.pct), off + (p.hit ? (off ? ' ' : '') + '⚠ limit hit' : ''),
+        fmtMoney(p.sum.c), fmtTok(p.sum.i), fmtTok(p.sum.o), fmtTok(p.sum.w), fmtTok(p.sum.cr), p.sum.n.toLocaleString('en-US')];
+      for (const c of cells) el('td', { text: c }, tr);
+    }
+  }
+
+  // ---------- where it went ----------
+  function blist(host, items, total) {
+    host.replaceChildren();
+    const max = Math.max(0, ...items.map(i => i.v));
+    for (const it of items) {
+      el('div', { class: 'name', text: it.name, title: it.name }, host);
+      const wrap = el('div', null, host);
+      const b = el('div', { class: 'bar' }, wrap); b.style.width = (max ? it.v / max * 100 : 0) + '%';
+      el('div', { class: 'val', text: fmtMoney(it.v) + ' · ' + fmtPct(total ? it.v / total * 100 : 0) }, host);
+    }
+    if (!items.length) el('div', { class: 'muted', text: 'No usage in this range.' }, host);
+  }
+  function renderWhere() {
+    const s = sumRange(rangeFrom(), NOW + 1);
+    const rangeTxt = state.range === 'all' ? 'all recorded history' : 'the last ' + state.range + ' days';
+    $('whereSub').textContent = 'API-equivalent usage on this PC over ' + rangeTxt + ': ' + fmtMoney(s.c) + ' · ' + fmtTok(s.tok) + ' tokens · ' + s.n.toLocaleString('en-US') + ' responses.';
+    const top = (obj, nm, n) => {
+      const arr = Object.entries(obj).map(([k, v]) => ({ name: nm(+k), v })).sort((a, b) => b.v - a.v);
+      if (arr.length <= n) return arr;
+      const rest = arr.slice(n - 1).reduce((a, b) => a + b.v, 0);
+      return arr.slice(0, n - 1).concat([{ name: 'Other', v: rest }]);
+    };
+    blist($('byModel'), top(s.byM, nameOf.m, 6), s.c);
+    blist($('byProject'), top(s.byP, nameOf.p, 8), s.c);
+    blist($('byType'), [
+      { name: 'Cache reads', v: s.cR }, { name: 'Cache writes', v: s.cW }, { name: 'Output', v: s.cOut }, { name: 'Input', v: s.cIn },
+    ].sort((a, b) => b.v - a.v), s.c);
+    const ins = $('insight');
+    ins.textContent = s.c > 0
+      ? 'Reading and writing cached context is ' + fmtPct((s.cR + s.cW) / s.c * 100) + ' of this usage: every turn re-reads the whole conversation so far, so long sessions cost more per message as they grow. Starting a fresh session for each new task is the biggest lever.'
+      : '';
+  }
+
+  // ---------- how ----------
+  function renderHow() {
+    const h = $('how'); h.replaceChildren();
+    const p = t => el('p', { text: t }, h);
+    const appN = samples.filter(s => s.src === 'app').length, snapN = samples.length - appN;
+    p('Official readings (' + samples.length + ' so far: ' + appN + ' saved by the Claude app, ' + snapN + ' snapshots) are the real percentages. The app only saves one now and then, so gaps between dots are normal.');
+    p('Usage bars come from the Claude Code and Cowork session logs on this PC: input, output and cache tokens for every response (' +
+      rows.reduce((a, r) => a + r.n, 0).toLocaleString('en-US') + ' responses since ' + dShort(firstT) + '). Tokens are weighted by API list prices, so expensive models and cheap cache reads count roughly the way the limits do.');
+    const cw = !calib.week ? 'a full week: not enough readings yet'
+      : 'a full week ≈ ' + fmtMoney(calib.week) + (calib.weekFrom.bound
+        ? ' (at least what this PC used in the week of ' + dShort(calib.weekFrom.t) + ', which never hit the limit)'
+        : ' (from the ' + calib.weekFrom.sd + '% reading on ' + dShort(calib.weekFrom.t) + ')');
+    const c5 = !calib.five ? 'a 5-hour window: not enough readings yet'
+      : 'a full 5-hour window ≈ ' + fmtMoney(calib.five) + (calib.fiveFrom.bound
+        ? ' (at least what this PC used in the window starting ' + dtShort(calib.fiveFrom.t) + ', which never hit the limit)'
+        : ' (from the ' + calib.fiveFrom.fh + '% reading on ' + dtShort(calib.fiveFrom.t) + ')');
+    p('Estimated % compares that usage with limit sizes worked out from your readings and limit hits: ' + cw + '; ' + c5 + '.');
+    p('Chat on claude.ai, the phone app, other computers and Cowork sessions that run in the VM don’t write logs here. The estimate counts only this PC, so treat it as a floor: when a bar sits far below an official dot, the rest came from somewhere else.');
+    p('The collector keeps its own running totals, so history survives even after Claude cleans up old session logs.');
+  }
+
+  function renderAll() {
+    renderHeader(); renderTiles(); renderFilters(); renderReadings(); renderUsage(); renderWhere(); renderHow();
+  }
+  renderAll();
+  let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { renderReadings(); renderUsage(); }, 150); });
+  try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderAll); } catch (e) {}
+  setTimeout(() => location.reload(), 10 * 60 * 1000);
+})();
+</script>
+</body>
+</html>
