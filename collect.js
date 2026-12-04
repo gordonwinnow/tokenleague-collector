@@ -539,7 +539,9 @@ async function link(serverArg, code) {
 // The Claude account profile Claude Code keeps in ~/.claude.json (the oauthAccount entry). What's used:
 // the plan and rate-limit tier (sent as the plan name), the display or first name (sent once, as the
 // suggested league name when joining), and the account id, which is only sent as a one-way SHA-256
-// fingerprint so the same person isn't counted twice. Nothing else in that file is read or sent.
+// fingerprint so the same person isn't counted twice. Without that entry, whether an API key is set up
+// (Bedrock, Vertex, or an Anthropic key: only whether one exists, never the key) marks the plan as API.
+// Nothing else in that file is read or sent.
 function claudeProfile() {
   const files = [];
   if (process.env.CLAUDE_CONFIG_DIR) files.push(path.join(process.env.CLAUDE_CONFIG_DIR, '.claude.json'));
@@ -551,9 +553,17 @@ function claudeProfile() {
   }
   return null;
 }
+function apiKeySetUp() {
+  const e = process.env;
+  if (e.ANTHROPIC_API_KEY || e.CLAUDE_CODE_USE_BEDROCK === '1' || e.CLAUDE_CODE_USE_VERTEX === '1') return true;
+  for (const f of [e.CLAUDE_CONFIG_DIR && path.join(e.CLAUDE_CONFIG_DIR, '.claude.json'), path.join(os.homedir(), '.claude.json')].filter(Boolean)) {
+    try { const j = JSON.parse(fs.readFileSync(f, 'utf8')) || {}; if (j.primaryApiKey || j.apiKeyHelper) return true; } catch {}
+  }
+  return false;
+}
 function detectPlan() {
   const a = claudeProfile();
-  if (!a) return null;
+  if (!a) return apiKeySetUp() ? 'API' : null;
   const type = String(a.organizationType || '').toLowerCase();
   const tier = String(a.organizationRateLimitTier || a.userRateLimitTier || '').toLowerCase();
   if (/max/.test(type + ' ' + tier)) return /20x/.test(tier) ? 'Max 20x' : 'Max 5x';
