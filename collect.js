@@ -14,6 +14,7 @@
 //   node collect.js --unlink                disconnect from the league (stops uploads)
 //   node collect.js --signin                print a one-time link that signs you in to the league site
 //   node collect.js --finish                same, landing on the welcome page (end of the join message)
+//   node collect.js --country CA            set the country/region shown next to your name (or "none")
 //   node collect.js --profile --roles eng,pm --about "..."   suggest your league profile (a draft you confirm on the site)
 //   node collect.js --preview               print exactly what would be uploaded, upload nothing
 //   node collect.js --code                  print a check-in code (last 8 days) to paste on the league site, for
@@ -81,6 +82,7 @@ function parseArgs(argv) {
     else if (k === '--uninstall') a.uninstall = true;
     else if (k === '--unlink') a.unlink = true;
     else if (k === '--signin') a.signin = true;
+    else if (k === '--country') a.country = String(argv[++i] || '');
     else if (k === '--finish') a.signin = a.finish = true;
     else if (k === '--profile') a.profile = a.profile || {};
     else if (k === '--roles') (a.profile = a.profile || {}).roles = String(argv[++i] || '');
@@ -525,6 +527,7 @@ async function link(serverArg, code) {
   const j = await api(server, '/api/device/link', {
     code: String(code).trim(), name: os.hostname().slice(0, 60), os: process.platform, version: VERSION,
     member: memberName(), acct: accountFingerprint(), plan: detectPlan(),
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone, // a first guess at the country shown next to your name
   });
   // This computer's earlier connection to the same league is replaced, so its days aren't counted twice.
   const prev = loadLeague();
@@ -534,7 +537,11 @@ async function link(serverArg, code) {
   saveLeague({ server, key: j.key, user: j.user, deviceId: j.deviceId, linkedAt: Date.now(), shareModels: j.shareModels !== false });
   say(j.joined ? `Joined ${server} as ${j.user && j.user.name} (the name can be changed in Settings on the site).`
     : `Linked to ${server} as ${j.user && j.user.name}.`);
+  if (j.joined || j.country) say(j.country
+    ? `Country/region shown next to your name: ${regionName(j.country)} (${j.country}), guessed from this computer's time zone. To change it: node collect.js --country <two-letter code>, or --country none to show none.`
+    : 'No country/region is shown next to your name. To add one: node collect.js --country <two-letter code, like CA or TW>.');
 }
+function regionName(c) { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(c) || c; } catch { return c; } }
 
 // The Claude account profile Claude Code keeps in ~/.claude.json (the oauthAccount entry). What's used:
 // the plan and rate-limit tier (sent as the plan name), the display or first name (sent once, as the
@@ -748,6 +755,14 @@ async function main() {
   }
   // A profile suggestion (roles and one line on what you're working on), approved by you in the chat. The
   // league keeps it as a draft that only you see until you save it on the site.
+  // The country or region shown as a flag next to your name, when you ask your Claude or Codex to change it.
+  if (args.country) {
+    const l = loadLeague();
+    if (!l) throw new Error('this computer is not linked to a league yet');
+    const j = await api(l.server, '/api/device/country', { country: args.country }, l.key);
+    console.log(j.country ? `Country/region set to ${regionName(j.country)} (${j.country}).` : 'No country/region will be shown next to your name.');
+    return;
+  }
   if (args.profile) {
     const l = loadLeague();
     if (!l) throw new Error('this computer is not linked to a league yet');
