@@ -12,7 +12,7 @@ so you can read it before running it.
 |---|---|
 | Claude Code transcripts in `~/.claude/projects` (only the token-usage fields of each reply) | Daily totals per app: tokens (input, output, cache), replies, API-price value, model families |
 | Codex session logs in `~/.codex/sessions` (token counts and plan-limit percentages) | Plan usage: 5-hour and weekly % with their reset times |
-| `~/.claude.json`, the `oauthAccount` entry only | Plan name; a suggested display name when you join; a one-way SHA-256 fingerprint of the account id |
+| `~/.claude.json`, the `oauthAccount` entry only | Plan name; a suggested display name when you join; when linking only, a one-way SHA-256 fingerprint of the account id (never printed or put in check-in codes) |
 | | Your time zone, the computer's name (shown only to you), the collector version |
 
 Never sent: prompts, replies, files, code, project or folder names. Run `node collect.js --preview` to print the

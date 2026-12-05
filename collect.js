@@ -594,7 +594,6 @@ function summary(payload, league, tools) {
   const M = Model.build(payload, Date.now());
   const s = Model.leagueSummary(payload, M, { shareModels: !league || league.shareModels !== false });
   s.plan = detectPlan();
-  s.acct = accountFingerprint();
   if (tools && Object.keys(tools).length) s.tools = tools;
   s.client = { version: VERSION, os: process.platform };
   return s;
@@ -782,7 +781,12 @@ async function main() {
   const tools = {};
   const codex = codexSummary(state.codex, share);
   if (codex) tools.codex = codex;
-  if (args.preview) { console.log(JSON.stringify(summary(payload, league, tools), null, 2)); return; }
+  if (args.preview) {
+    console.log(JSON.stringify(summary(payload, league, tools), null, 2));
+    console.log('\nLinking (--link) also sends the computer\'s name and a one-way fingerprint of your Claude account, which keeps');
+    console.log('one Claude account in one league account. The fingerprint isn\'t printed here, so it can\'t be copied from a screenshot.');
+    return;
+  }
   if (args.code) { printCheckinCode(summary(payload, league, tools), league); return; }
   let up = '';
   if (league && !args.noUpload) up = ', ' + await upload(payload, league, tools);
