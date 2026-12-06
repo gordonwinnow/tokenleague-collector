@@ -10,7 +10,8 @@
 //   node collect.js --full                  rescan every transcript from scratch (keeps readings)
 //   node collect.js --sample "fh=36,sd=29[,t=..,r5=..,rw=..,src=..]"   add a plan reading
 //   node collect.js --anchor-week 2026-11-27T20:00:00Z                  set the weekly reset time
-//   node collect.js --link <league url> <setup code>   connect this computer to your league account
+//   node collect.js --connect [--server <url>]   connect this computer by approving it on the site (npx tokenleague does this)
+//   node collect.js --link <league url> <setup code>   connect this computer with a setup code instead
 //   node collect.js --unlink                disconnect from the league (stops uploads)
 //   node collect.js --signin                print a one-time link that signs you in to the league site
 //   node collect.js --finish                same, landing on the welcome page (end of the join message)
@@ -27,13 +28,21 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.6.3';
+const VERSION = '2.7.0';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
 const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
-const APPDIR = __dirname;
+// Run with npx (`npx tokenleague`), this file sits in npm's cache, which can be cleared at any time. So it
+// copies itself to a lasting folder and keeps its history there: the folder an earlier install already
+// uses (~/claude-usage-monitor, when it's connected), else ~/.tokenleague. The background job runs that copy.
+const FROM_NPM = /[\\/]node_modules[\\/]/.test(__dirname);
+const APPDIR = !FROM_NPM ? __dirname
+  : fs.existsSync(path.join(HOME, 'claude-usage-monitor', 'data', 'league.json')) ? path.join(HOME, 'claude-usage-monitor') : path.join(HOME, '.tokenleague');
+const SCRIPT = path.join(APPDIR, 'collect.js');
+const CMD = FROM_NPM ? 'npx tokenleague' : 'node collect.js';
+const DEFAULT_SERVER = 'https://tokenleague.app';
 const DATADIR = path.join(APPDIR, 'data');
 const STATE_FILE = path.join(DATADIR, 'state.json');
 const LEAGUE_FILE = path.join(DATADIR, 'league.json');
@@ -82,6 +91,10 @@ function parseArgs(argv) {
     else if (k === '--uninstall') a.uninstall = true;
     else if (k === '--unlink') a.unlink = true;
     else if (k === '--signin') a.signin = true;
+    else if (k === '--connect') a.connect = true;
+    else if (k === '--server') a.server = String(argv[++i] || '');
+    else if (k === '--no-browser') a.noBrowser = true;
+    else if (k === '--help' || k === '-h') a.help = true;
     else if (k === '--country') a.country = String(argv[++i] || '');
     else if (k === '--finish') a.signin = a.finish = true;
     else if (k === '--profile') a.profile = a.profile || {};
@@ -524,11 +537,40 @@ async function api(server, route, body, key) {
 
 async function link(serverArg, code) {
   const server = checkServer(serverArg);
-  const j = await api(server, '/api/device/link', {
-    code: String(code).trim(), name: os.hostname().slice(0, 60), os: process.platform, version: VERSION,
-    member: memberName(), acct: accountFingerprint(), plan: detectPlan(),
-    tz: Intl.DateTimeFormat().resolvedOptions().timeZone, // a first guess at the country shown next to your name
-  });
+  const j = await api(server, '/api/device/link', Object.assign({ code: String(code).trim() }, deviceInfo()));
+  await saveLink(server, j);
+}
+// What the league is told about this computer when it connects (see --preview).
+const deviceInfo = () => ({
+  name: os.hostname().slice(0, 60), os: process.platform, version: VERSION,
+  member: memberName(), acct: accountFingerprint(), plan: detectPlan(),
+  tz: Intl.DateTimeFormat().resolvedOptions().timeZone, // a first guess at the country shown next to your name
+});
+function openBrowser(url) {
+  try {
+    const { spawn } = require('child_process');
+    const [cmd, args] = IS_WIN ? ['cmd', ['/c', 'start', '""', url]] : IS_MAC ? ['open', [url]] : ['xdg-open', [url]];
+    const p = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsVerbatimArguments: IS_WIN });
+    p.on('error', () => {}); p.unref();
+  } catch {}
+}
+// Connect by approving on the site: no setup code to copy. Prints a link and a code, opens the link, and
+// waits (up to 15 minutes) until it's approved there.
+async function connect(serverArg, noBrowser) {
+  const server = checkServer(serverArg || DEFAULT_SERVER);
+  const s = await api(server, '/api/device/start', deviceInfo());
+  console.log(`\nTo connect this computer to Token League, open this link and check that it shows the code ${s.userCode}:\n\n  ${s.url}\n\nWaiting for you to approve it there (the code works for 15 minutes)…`);
+  if (!noBrowser) openBrowser(s.url);
+  for (;;) {
+    await new Promise(r => setTimeout(r, (s.interval || 3) * 1000));
+    if (Date.now() > s.expires + 5000) throw new Error('the code expired before it was approved. Run the command again.');
+    let j;
+    try { j = await api(server, '/api/device/poll', { deviceCode: s.deviceCode }); }
+    catch (e) { if (e.status) throw e; continue; } // no network for a moment: keep waiting
+    if (j.status === 'approved') { await saveLink(server, j); return j; }
+  }
+}
+async function saveLink(server, j) {
   // This computer's earlier connection to the same league is replaced, so its days aren't counted twice.
   const prev = loadLeague();
   if (prev && prev.key && prev.server === server && prev.deviceId !== j.deviceId) {
@@ -538,8 +580,8 @@ async function link(serverArg, code) {
   say(j.joined ? `Joined ${server} as ${j.user && j.user.name} (the name can be changed in Settings on the site).`
     : `Linked to ${server} as ${j.user && j.user.name}.`);
   if (j.joined || j.country) say(j.country
-    ? `Country/region shown next to your name: ${regionName(j.country)} (${j.country}), guessed from this computer's time zone. To change it: node collect.js --country <two-letter code>, or --country none to show none.`
-    : 'No country/region is shown next to your name. To add one: node collect.js --country <two-letter code, like CA or TW>.');
+    ? `Country/region shown next to your name: ${regionName(j.country)} (${j.country}), guessed from this computer's time zone. To change it: ${CMD} --country <two-letter code>, or --country none to show none.`
+    : `No country/region is shown next to your name. To add one: ${CMD} --country <two-letter code, like CA or TW>.`);
 }
 function regionName(c) { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(c) || c; } catch { return c; } }
 
@@ -640,7 +682,7 @@ async function upload(payload, league, tools) {
     if (j.nudge && body.samples.length) console.log('Token League: ' + String(j.nudge).slice(0, 200));
     return `uploaded ${body.days.length} days, ${body.samples.length} readings${Object.entries(tools || {}).map(([k, v]) => `, ${k} ${v.days.length} days`).join('')}`;
   } catch (e) {
-    if (e.status === 401) return 'upload refused: this computer was disconnected from the league (run --link again)';
+    if (e.status === 401) return `upload refused: this computer was disconnected from the league (run ${CMD} --connect to connect it again)`;
     return 'upload failed: ' + e.message;
   }
 }
@@ -654,7 +696,7 @@ function run(cmd, args, input) {
 }
 
 function install() {
-  const node = process.execPath, script = __filename;
+  const node = process.execPath, script = SCRIPT;
   if (IS_WIN) {
     const ps = [
       `$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${psq(`--headless "${node}" "${script}" --quiet`)} -WorkingDirectory ${psq(APPDIR)}`,
@@ -736,6 +778,14 @@ async function main() {
   fs.mkdirSync(DATADIR, { recursive: true });
   const args = parseArgs(process.argv);
   QUIET = !!args.quiet;
+  if (args.help) { console.log(HELP); return; }
+  if (FROM_NPM && !fs.existsSync(path.join(APPDIR, '.git'))) { // (never over a source checkout)
+    // Keep the lasting copy current (it's what the background job runs).
+    for (const f of ['collect.js', 'usage-model.js', 'template.html']) {
+      const from = path.join(__dirname, f), to = path.join(APPDIR, f);
+      try { const b = fs.readFileSync(from); let cur = null; try { cur = fs.readFileSync(to); } catch {} if (!cur || !cur.equals(b)) fs.writeFileSync(to, b); } catch {}
+    }
+  }
   if (args.install) { say(install()); return; }
   if (args.uninstall) { say(uninstall()); return; }
   if (args.unlink) {
@@ -772,6 +822,12 @@ async function main() {
     return;
   }
   if (args.link) await link(args.link.server, args.link.code);
+  // `npx tokenleague` on a computer that isn't connected yet starts by connecting it.
+  const plain = !args.link && !args.preview && !args.code && !args.full && !args.noUpload && !args.samples.length && !args.anchorWeek;
+  if (args.connect || (FROM_NPM && plain && !loadLeague())) {
+    await connect(args.server, args.noBrowser);
+    args.link = true; // print the dashboard line and offer the background job below
+  }
 
   const t0 = Date.now();
   let state = loadState();
@@ -807,6 +863,33 @@ async function main() {
   if (league && !args.noUpload) up = ', ' + await upload(payload, league, tools);
   log(`scanned ${files.length} files, +${added} messages, +${samplesAdded} app samples${args.samples.length ? ', +' + args.samples.length + ' reading' : ''}${cx.files ? `, Codex: ${cx.files} files, +${cx.added} replies` : ''}${up}, ${Date.now() - t0} ms`);
   if (args.link) say('Dashboard: ' + OUT_HTML);
+  if (args.link && FROM_NPM && !jobInstalled()) {
+    // Asked only in a terminal someone is typing in; run by Claude Code or a script, it just says how.
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+      const a = await new Promise(r => rl.question('Keep your league numbers updated every 30 minutes in the background? [Y/n] ', r));
+      rl.close();
+      if (!/^n/i.test(String(a).trim())) say(install()); else say(`Not set up. To do it later: ${CMD} --install`);
+    } else say(`To keep your league numbers updated every 30 minutes: ${CMD} --install`);
+  }
 }
+// Whether the 30-minute job is already there (so connecting again doesn't ask again).
+function jobInstalled() {
+  if (IS_WIN) return run('schtasks', ['/Query', '/TN', JOB_NAME]).ok;
+  if (IS_MAC) return fs.existsSync(path.join(HOME, 'Library', 'LaunchAgents', JOB_ID + '.plist'));
+  return fs.existsSync(path.join(XDG_CONFIG, 'systemd', 'user', UNIT + '.timer')) || (run('crontab', ['-l']).out || '').includes('# ' + UNIT);
+}
+const HELP = `Token League collector ${VERSION}: puts your Claude Code and Codex usage on https://tokenleague.app
+
+  ${CMD}                  connect this computer (first time), then upload your usage
+  ${CMD} --install        upload every 30 minutes in the background (--uninstall removes it)
+  ${CMD} --preview        print exactly what would be uploaded; sends nothing
+  ${CMD} --signin         print a one-time link that signs you in on the site
+  ${CMD} --country CA     set the flag next to your name (or "none")
+  ${CMD} --unlink         disconnect this computer
+  ${CMD} --connect        connect again (--server <url> for another league, --no-browser to only print the link)
+
+Sends daily totals only (tokens, replies, API-price value, plan %), never prompts, code or file names.
+Source: https://github.com/gordonwinnow/tokenleague-collector`;
 
 main().catch(e => { log('ERROR ' + (e && e.message || e)); if (!QUIET) console.error('Error: ' + (e && e.message || e)); process.exitCode = 1; });

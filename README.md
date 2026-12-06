@@ -18,6 +18,20 @@ so you can read it before running it.
 Never sent: prompts, replies, files, code, project or folder names. Run `node collect.js --preview` to print the
 exact upload without sending anything.
 
+## One command
+
+Once the `tokenleague` package is on npm:
+
+```sh
+npx tokenleague
+```
+
+It prints a link and a code and opens the link. Approve it on the site (or join there), and it uploads.
+Run in a terminal, it then offers to upload every 30 minutes (`npx tokenleague --install` does the same).
+It keeps its history in `~/.tokenleague`, or in `~/claude-usage-monitor` if you set it up there before.
+
+The same works from a copy of this repository: `node collect.js --connect`.
+
 ## Install it yourself
 
 You need Node.js 18 or newer and a setup code from <https://tokenleague.app/connect> (or the join page).
