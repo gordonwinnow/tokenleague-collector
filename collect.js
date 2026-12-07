@@ -28,7 +28,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.7.1';
+const VERSION = '2.8.0';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -95,6 +95,7 @@ function parseArgs(argv) {
     else if (k === '--server') a.server = String(argv[++i] || '');
     else if (k === '--no-browser') a.noBrowser = true;
     else if (k === '--help' || k === '-h') a.help = true;
+    else if (k === '--claude-task') a.claudeTask = true;
     else if (k === '--country') a.country = String(argv[++i] || '');
     else if (k === '--finish') a.signin = a.finish = true;
     else if (k === '--profile') a.profile = a.profile || {};
@@ -537,7 +538,18 @@ async function api(server, route, body, key) {
 
 async function link(serverArg, code) {
   const server = checkServer(serverArg);
-  const j = await api(server, '/api/device/link', Object.assign({ code: String(code).trim() }, deviceInfo()));
+  let j;
+  try { j = await api(server, '/api/device/link', Object.assign({ code: String(code).trim() }, deviceInfo())); }
+  catch (e) {
+    // A setup code works once. If this computer is already connected to that league (an earlier run used the
+    // code), keep that connection instead of failing.
+    const l = loadLeague();
+    if (e.status === 403 && l && l.key && l.server === server) {
+      say(`This computer is already connected to ${server} as ${l.user && l.user.name}. Keeping that connection.`);
+      return;
+    }
+    throw e;
+  }
   await saveLink(server, j);
 }
 // What the league is told about this computer when it connects (see --preview).
@@ -814,6 +826,8 @@ async function main() {
     console.log(j.country ? `Country/region set to ${regionName(j.country)} (${j.country}).` : 'No country/region will be shown next to your name.');
     return;
   }
+  if (args.claudeTask) { console.log(claudeTaskGuide()); return; }
+  if (args.profile && args.profile.roles == null && args.profile.about == null) { console.log(profileGuide()); return; }
   if (args.profile) {
     const l = loadLeague();
     if (!l) throw new Error('this computer is not linked to a league yet');
@@ -881,6 +895,53 @@ function jobInstalled() {
   if (IS_MAC) return fs.existsSync(path.join(HOME, 'Library', 'LaunchAgents', JOB_ID + '.plist'));
   return fs.existsSync(path.join(XDG_CONFIG, 'systemd', 'user', UNIT + '.timer')) || (run('crontab', ['-l']).out || '').includes('# ' + UNIT);
 }
+// Role keys the league accepts (the site has the same list), for --profile.
+const ROLES = [['eng', 'Engineering'], ['pm', 'Product management'], ['builder', 'Product builder'], ['design', 'Design'], ['founder', 'Founder'],
+  ['marketing', 'Marketing'], ['data', 'Data & AI'], ['research', 'Research'], ['sales', 'Sales'], ['ops', 'Operations'], ['content', 'Writing & content'], ['student', 'Student'],
+  ['security', 'Security'], ['qa', 'QA & testing'], ['support', 'Customer support'], ['finance', 'Finance'], ['legal', 'Legal'], ['people', 'People & HR'],
+  ['teaching', 'Teaching'], ['science', 'Science & academia'], ['health', 'Healthcare'], ['creative', 'Art, music & film'], ['consulting', 'Consulting'],
+  ['lead', 'Leadership'], ['hobby', 'Hobbyist']];
+// How to run this collector again later: the copy in APPDIR, with this Node (works without npm or PATH).
+const RUN = () => `"${process.execPath}" "${SCRIPT}"`;
+
+// Printed by --profile with nothing after it: what the AI assistant does to suggest a profile.
+function profileGuide() {
+  return [
+    'Suggest a profile for the leaderboard, for the person to approve:',
+    '1. Look only at the NAMES of the project folders they worked in recently (for example the folder names in',
+    '   ~/.claude/projects, or the folders next to this one). Don\'t open any files.',
+    '2. Pick the roles that fit, most relevant first (that order is how they show next to their name), from:',
+    '   ' + ROLES.map(([k, n]) => `${k} (${n})`).join(', '),
+    '   If none fits, name their role in a few words instead (up to two).',
+    '3. Write one short line (under 100 characters) about what they\'re working on, without client or employer',
+    '   names or anything private.',
+    '4. Show both, roles numbered in order, and ask if they\'re OK or what to change. Only after they say OK, run:',
+    `   ${CMD} --profile --roles "<role keys or own role names, comma-separated>" --about "<the line>"`,
+    '   It stays a draft only they can see until they save it on the site. If they\'d rather not, skip this.',
+    `Also tell them the country flag shown next to their name (printed when this computer connected). To change it:`,
+    `   ${CMD} --country <two-letter code, like CA, TW, US or JP, or none>`,
+  ].filter(x => x !== '').join('\n');
+}
+
+// Printed by --claude-task: the scheduled task that records Claude's plan usage % (only the Claude app can read it).
+function claudeTaskGuide() {
+  return [
+    'Claude plan usage (% of the 5-hour and weekly limits) can only be read inside the Claude app, with its get_usage tool.',
+    'Codex needs nothing: the background job already reads its plan usage from Codex\'s own logs.',
+    '',
+    'If this session is in the Claude app and has a get_usage tool, create a scheduled task named "Claude usage check"',
+    '(or update the one with that name) that runs every 4 hours (cron 0 */4 * * *) with this prompt:',
+    '',
+    '   Use the get_usage tool to read my current Claude plan usage. Then run:',
+    `   ${RUN()} --sample "fh=<5-hour %>,sd=<weekly % for all models>,r5=<when the 5-hour window resets, ISO 8601>,rw=<when the weekly window resets, ISO 8601>,src=claude" --quiet`,
+    '   Reply in one line and do nothing else: if the command printed a line starting with "Token League:", reply with',
+    '   that line; otherwise reply "Usage recorded."',
+    '',
+    'Each run uses a little of their own Claude quota. If scheduled tasks or get_usage aren\'t available here, skip this:',
+    'their token usage and Codex plan usage still show up.',
+  ].join('\n');
+}
+
 const HELP = `Token League collector ${VERSION}: puts your Claude Code and Codex usage on https://tokenleague.app
 
   ${CMD}                  connect this computer (first time), then upload your usage
@@ -888,6 +949,8 @@ const HELP = `Token League collector ${VERSION}: puts your Claude Code and Codex
   ${CMD} --preview        print exactly what would be uploaded; sends nothing
   ${CMD} --signin         print a one-time link that signs you in on the site
   ${CMD} --country CA     set the flag next to your name (or "none")
+  ${CMD} --profile        how to suggest your leaderboard profile (for your AI assistant)
+  ${CMD} --claude-task    how to record Claude plan usage % from the Claude app
   ${CMD} --unlink         disconnect this computer
   ${CMD} --connect        connect again (--server <url> for another league, --no-browser to only print the link)
 
