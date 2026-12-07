@@ -20,7 +20,7 @@
 //   node collect.js --preview               print exactly what would be uploaded, upload nothing
 //   node collect.js --code                  print a check-in code (last 8 days) to paste on the league site, for
 //                                           computers that can't upload by themselves; uploads nothing
-//   node collect.js --install | --uninstall add or remove the 30-minute background job
+//   node collect.js --install | --uninstall add or remove the 30-minute background job (--link ... --install does both)
 //   --quiet                                 print nothing (for background runs)
 'use strict';
 const fs = require('fs');
@@ -28,7 +28,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.7.0';
+const VERSION = '2.7.1';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -786,7 +786,8 @@ async function main() {
       try { const b = fs.readFileSync(from); let cur = null; try { cur = fs.readFileSync(to); } catch {} if (!cur || !cur.equals(b)) fs.writeFileSync(to, b); } catch {}
     }
   }
-  if (args.install) { say(install()); return; }
+  // With --link, the job is added after linking (one command connects and schedules).
+  if (args.install && !args.link) { say(install()); return; }
   if (args.uninstall) { say(uninstall()); return; }
   if (args.unlink) {
     const l = loadLeague();
@@ -862,7 +863,8 @@ async function main() {
   let up = '';
   if (league && !args.noUpload) up = ', ' + await upload(payload, league, tools);
   log(`scanned ${files.length} files, +${added} messages, +${samplesAdded} app samples${args.samples.length ? ', +' + args.samples.length + ' reading' : ''}${cx.files ? `, Codex: ${cx.files} files, +${cx.added} replies` : ''}${up}, ${Date.now() - t0} ms`);
-  if (args.link) say('Dashboard: ' + OUT_HTML);
+  if (args.link) { say('Dashboard: ' + OUT_HTML); say('Collector: ' + SCRIPT); }
+  if (args.link && args.install) { say(install()); return; }
   if (args.link && FROM_NPM && !jobInstalled()) {
     // Asked only in a terminal someone is typing in; run by Claude Code or a script, it just says how.
     if (process.stdin.isTTY && process.stdout.isTTY) {
