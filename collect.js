@@ -28,7 +28,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.8.0';
+const VERSION = '2.9.0';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -96,6 +96,7 @@ function parseArgs(argv) {
     else if (k === '--no-browser') a.noBrowser = true;
     else if (k === '--help' || k === '-h') a.help = true;
     else if (k === '--claude-task') a.claudeTask = true;
+    else if (k === '--invite' || k === '--ref') a.invite = String(argv[++i] || '').slice(0, 32);
     else if (k === '--country') a.country = String(argv[++i] || '');
     else if (k === '--finish') a.signin = a.finish = true;
     else if (k === '--profile') a.profile = a.profile || {};
@@ -568,9 +569,10 @@ function openBrowser(url) {
 }
 // Connect by approving on the site: no setup code to copy. Prints a link and a code, opens the link, and
 // waits (up to 15 minutes) until it's approved there.
-async function connect(serverArg, noBrowser) {
+async function connect(serverArg, noBrowser, invite) {
   const server = checkServer(serverArg || DEFAULT_SERVER);
-  const s = await api(server, '/api/device/start', deviceInfo());
+  // --invite: the friend invite code from an invite link, so joining this way still counts it.
+  const s = await api(server, '/api/device/start', Object.assign(deviceInfo(), invite ? { invite } : {}));
   console.log(`\nTo connect this computer to Token League, open this link and check that it shows the code ${s.userCode}:\n\n  ${s.url}\n\nWaiting for you to approve it there (the code works for 15 minutes)…`);
   if (!noBrowser) openBrowser(s.url);
   for (;;) {
@@ -591,6 +593,7 @@ async function saveLink(server, j) {
   saveLeague({ server, key: j.key, user: j.user, deviceId: j.deviceId, linkedAt: Date.now(), shareModels: j.shareModels !== false });
   say(j.joined ? `Joined ${server} as ${j.user && j.user.name} (the name can be changed in Settings on the site).`
     : `Linked to ${server} as ${j.user && j.user.name}.`);
+  if (j.joined) say('Your history now starts here. Claude\x27s own weekly view resets every week; Token League keeps every week.');
   if (j.joined || j.country) say(j.country
     ? `Country/region shown next to your name: ${regionName(j.country)} (${j.country}), guessed from this computer's time zone. To change it: ${CMD} --country <two-letter code>, or --country none to show none.`
     : `No country/region is shown next to your name. To add one: ${CMD} --country <two-letter code, like CA or TW>.`);
@@ -840,7 +843,7 @@ async function main() {
   // `npx tokenleague` on a computer that isn't connected yet starts by connecting it.
   const plain = !args.link && !args.preview && !args.code && !args.full && !args.noUpload && !args.samples.length && !args.anchorWeek;
   if (args.connect || (FROM_NPM && plain && !loadLeague())) {
-    await connect(args.server, args.noBrowser);
+    await connect(args.server, args.noBrowser, args.invite);
     args.link = true; // print the dashboard line and offer the background job below
   }
 
@@ -952,6 +955,7 @@ const HELP = `Token League collector ${VERSION}: puts your Claude Code and Codex
   ${CMD} --profile        how to suggest your leaderboard profile (for your AI assistant)
   ${CMD} --claude-task    how to record Claude plan usage % from the Claude app
   ${CMD} --unlink         disconnect this computer
+  ${CMD} --invite CODE    connect with a friend's invite code (from their invite link)
   ${CMD} --connect        connect again (--server <url> for another league, --no-browser to only print the link)
 
 Sends daily totals only (tokens, replies, API-price value, plan %), never prompts, code or file names.
