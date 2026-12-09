@@ -1,0 +1,13 @@
+{
+  "name": "tokenleague",
+  "version": "2.9.2",
+  "description": "Put your Claude Code and Codex usage on the Token League leaderboard (tokenleague.app). Sends daily totals only, never prompts or code.",
+  "bin": { "tokenleague": "collect.js" },
+  "files": ["collect.js", "usage-model.js", "template.html", "README.md", "LICENSE"],
+  "engines": { "node": ">=18" },
+  "keywords": ["claude", "claude-code", "codex", "leaderboard", "usage", "tokens", "ccusage"],
+  "homepage": "https://tokenleague.app",
+  "repository": { "type": "git", "url": "git+https://github.com/gordonwinnow/tokenleague-collector.git" },
+  "bugs": { "url": "https://github.com/gordonwinnow/tokenleague-collector/issues" },
+  "license": "MIT"
+}

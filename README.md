@@ -23,9 +23,12 @@ exact upload without sending anything.
 Once the `tokenleague` package is on npm:
 
 ```sh
-npx tokenleague
+npx tokenleague@2.9.2 --preview    # see what would be sent; sends nothing
+npx tokenleague@2.9.2 --connect
 ```
 
+Name the version: plain `npx tokenleague` runs whatever was published last, and the background job then runs
+that copy. Run with no options on a computer that isn't connected, it asks before sending anything.
 It prints a link and a code and opens the link. Approve it on the site (or join there), and it uploads.
 Run in a terminal, it then offers to upload every 30 minutes (`npx tokenleague --install` does the same).
 It keeps its history in `~/.tokenleague`, or in `~/claude-usage-monitor` if you set it up there before.
@@ -49,6 +52,12 @@ node collect.js --install                                 # optional: upload eve
 
 On Windows, use `curl.exe` in PowerShell (plain `curl` there is a different command). Or clone this repository
 and run the same `node collect.js` commands from it.
+
+`install.sh` and `install.ps1` check each file against the SHA-256 hashes written into them for the release
+(`node tools/stamp-installers.js` writes them) and install nothing if one differs.
+
+To send a label of your choosing instead of the computer's name, set `TOKENLEAGUE_DEVICE_NAME` (for example
+`TOKENLEAGUE_DEVICE_NAME=laptop`) when connecting or making a check-in code.
 
 Check that what the site serves matches this repository:
 
