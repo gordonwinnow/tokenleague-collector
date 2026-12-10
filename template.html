@@ -252,7 +252,7 @@ const D = /*__USAGE_DATA__*/null;
 
   // ---------- header, banner, tiles ----------
   function renderHeader() {
-    $('updated').textContent = 'Updated ' + dtShort(D.generatedAt) + ' · collects every 30 min · page reloads every 10 min';
+    $('updated').textContent = 'Updated ' + dtShort(D.generatedAt) + ' · page reloads every 10 min';
     const ban = $('banner'); ban.replaceChildren();
     if (NOW - D.generatedAt > 2 * H) {
       el('div', { class: 'banner', text: 'This data is from ' + ago(D.generatedAt) + '. The background collector may not be running: run “node collect.js” in the claude-usage-monitor folder, or check the “Claude Usage Monitor” task in Task Scheduler.' }, ban);

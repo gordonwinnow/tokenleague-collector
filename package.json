@@ -1,6 +1,6 @@
 {
   "name": "tokenleague",
-  "version": "2.9.3",
+  "version": "2.9.4",
   "description": "Puts your Claude Code and Codex usage on Token League. Sends usage stats, never prompts or code.",
   "bin": { "tokenleague": "collect.js" },
   "files": ["collect.js", "usage-model.js", "template.html", "README.md", "LICENSE"],

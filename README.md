@@ -30,14 +30,16 @@ Your local `dashboard.html` also shows project names. They stay on your computer
 - If you agree to a profile when joining, your AI writes public roles and a one-line status from your recent project
   folder names. Only the finished profile is sent, not the folder names.
 
-**After that, every 30 minutes while the computer is on: usage only**
+**After that, every 4 hours while the computer is on: usage only**
 
 - Token totals by day and model family, with reply counts and estimated cost.
 - Plan limits: timed readings of % used, resets, limit hits and the estimated limit size.
 - The collector version, for update reminders.
 
-Each upload refreshes up to the last 120 days. If you set up the Claude app's plan-usage check, it also adds a reading
-every 4 hours. A check-in code you make with `--code` also holds the plan, time zone, system and computer name.
+Each upload refreshes up to the last 120 days. To change how often, run `npx tokenleague --every 1h`
+(30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h). Versions before 2.9.4 upload every 30 minutes; to switch, run
+`npx tokenleague@2.9.4 --install`. If you set up the Claude app's plan-usage check, it adds a reading on its own
+schedule (every 4 hours). A check-in code you make with `--code` also holds the plan, time zone, system and computer name.
 
 **Never sent:** prompts, replies, code, or file or folder names. The collector opens your usage logs in full on your
 computer to find the token counts. It doesn't update itself: the background job keeps running the version you installed.
@@ -46,17 +48,17 @@ Run `node collect.js --preview` to print the exact upload without sending anythi
 
 ## One command
 
-Once the `tokenleague` package is on npm:
+With Node.js 18 or newer:
 
 ```sh
-npx tokenleague@2.9.3 --preview    # see what would be sent; sends nothing
-npx tokenleague@2.9.3 --connect
+npx tokenleague@2.9.4 --preview    # see what would be sent; sends nothing
+npx tokenleague@2.9.4 --connect
 ```
 
 Name the version: plain `npx tokenleague` runs whatever was published last, and the background job then runs
 that copy. Run with no options on a computer that isn't connected, it asks before sending anything.
 It prints a link and a code and opens the link. Approve it on the site (or join there), and it uploads.
-Run in a terminal, it then offers to upload every 30 minutes (`npx tokenleague --install` does the same).
+Run in a terminal, it then offers to upload every 4 hours (`npx tokenleague --install` does the same).
 It keeps its history in `~/.tokenleague`, or in `~/claude-usage-monitor` if you set it up there before.
 
 The same works from a copy of this repository: `node collect.js --connect`.
@@ -73,7 +75,7 @@ curl -fsSLO https://tokenleague.app/client/template.html
 
 node collect.js --preview                                 # see exactly what would be sent; sends nothing
 node collect.js --link https://tokenleague.app <setup code>   # connect and upload once
-node collect.js --install                                 # optional: upload every 30 minutes
+node collect.js --install                                 # optional: upload every 4 hours
 ```
 
 On Windows, use `curl.exe` in PowerShell (plain `curl` there is a different command). Or clone this repository
@@ -94,7 +96,7 @@ curl -fsSL https://tokenleague.app/client/collect.js | diff - collect.js && echo
 ## Stop or remove it
 
 ```sh
-node collect.js --uninstall    # remove the 30-minute background job
+node collect.js --uninstall    # remove the background job
 node collect.js --unlink       # disconnect from the league (stops uploads)
 ```
 
@@ -106,6 +108,7 @@ Then delete the folder. To delete what was uploaded, remove the computer (or you
 node collect.js                     scan, update your local dashboard.html, upload if linked
 node collect.js --code              print a check-in code to paste on the site, for computers that can't upload
 node collect.js --signin            print a one-time sign-in link for the site
+node collect.js --every 1h          change how often it uploads (30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h)
 node collect.js --country CA        set the country/region flag next to your name (or "none")
 ```
 

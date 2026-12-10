@@ -1,7 +1,7 @@
 # Token League setup for Windows.
 # Downloads the usage collector into %USERPROFILE%\claude-usage-monitor, checks each file against the SHA-256
 # hashes below (the same files as the GitHub release), links it to your league account with the one-time
-# setup code, uploads your first totals, and adds a Task Scheduler job that runs it every 30 minutes while
+# setup code, uploads your first totals, and adds a Task Scheduler job that runs it every 4 hours while
 # you're signed in.
 # It reads your Claude and Codex logs on this computer to count usage. Connecting sends this computer's name and system, your
 # Claude display name (or login name), plan, time zone, a one-way account code and up to 120 days of past usage; after that, usage
@@ -14,11 +14,11 @@ $Base = 'https://tokenleague.app'
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-$Version = '2.9.3'
+$Version = '2.9.4'
 $Hashes = @{
-  'collect.js'     = '8ed9c4f408bfed0eb879652ada7ab99a9518eeb96096969b41906fa8ff95fd85'
+  'collect.js'     = '9b4d5863e19ac015c30f7c8f3ca49e3dc5c086faf598ee732d0ac5f555400996'
   'usage-model.js' = '06bf8be97ebe1c11a651c4c76afb3b4743a9fe07e1ef347e4ba3b25cf9bcadbf'
-  'template.html'  = '4c43e017161d3196e5db801c673d3052d22eb6b2a0bf235b5f5e258496f1c4bf'
+  'template.html'  = '423f132eaa1ee52a4521709b88edce5ee13a21fc394bc26e4eff26430ed1c890'
 }
 # @@HASHES-END
 

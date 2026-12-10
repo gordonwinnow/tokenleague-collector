@@ -20,7 +20,8 @@
 //   node collect.js --preview               print exactly what would be uploaded, upload nothing
 //   node collect.js --code                  print a check-in code (last 8 days) to paste on the league site, for
 //                                           computers that can't upload by themselves; uploads nothing
-//   node collect.js --install | --uninstall add or remove the 30-minute background job (--link ... --install does both)
+//   node collect.js --install | --uninstall add or remove the background job, every 4 hours (--link ... --install does both)
+//   node collect.js --every 1h              change how often it runs: 30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h
 //   --quiet                                 print nothing (for background runs)
 'use strict';
 const fs = require('fs');
@@ -28,7 +29,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.9.3';
+const VERSION = '2.9.4';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -77,7 +78,7 @@ const PRICES = [
 
 function log(msg) {
   const line = `${new Date().toISOString()} ${msg}\n`;
-  // The job runs every 30 minutes for months: past 1 MB the log starts over (the previous one is kept as .1).
+  // The job runs for months: past 1 MB the log starts over (the previous one is kept as .1).
   try { if (fs.statSync(LOG_FILE).size > 1 << 20) fs.renameSync(LOG_FILE, LOG_FILE + '.1'); } catch {}
   try { fs.appendFileSync(LOG_FILE, line); } catch {}
   if (!QUIET && (process.stdout.isTTY || process.env.VERBOSE)) process.stdout.write(line);
@@ -94,6 +95,7 @@ function parseArgs(argv) {
     else if (k === '--code') a.code = true;
     else if (k === '--no-upload') a.noUpload = true;
     else if (k === '--install') a.install = true;
+    else if (k === '--every') { a.every = everyMinutes(argv[++i]); a.install = true; }
     else if (k === '--uninstall') a.uninstall = true;
     else if (k === '--unlink') a.unlink = true;
     else if (k === '--signin') a.signin = true;
@@ -751,23 +753,54 @@ function run(cmd, args, input) {
   return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || ''), error: r.error };
 }
 
-function install() {
-  const node = process.execPath, script = SCRIPT;
+// How often the background job runs, in minutes. Kept in data/, so updating doesn't undo your choice.
+const EVERY = [30, 60, 120, 240, 360, 480, 720, 1440], EVERY_DEFAULT = 240;
+const EVERY_FILE = path.join(DATADIR, 'schedule.json');
+function everyMinutes(v) {
+  const m = /^(\d+)\s*(m|h|d)$/.exec(String(v || '').trim().toLowerCase().replace(/(min|minute)s?$/, 'm').replace(/(hr|hour)s?$/, 'h').replace(/days?$/, 'd'));
+  const n = m ? Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2]] : 0;
+  if (!EVERY.includes(n)) throw new Error('--every takes 30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h');
+  return n;
+}
+function savedEvery() {
+  try { const n = JSON.parse(fs.readFileSync(EVERY_FILE, 'utf8')).every; if (EVERY.includes(n)) return n; } catch {}
+  return EVERY_DEFAULT;
+}
+const everyName = n => n < 60 ? `every ${n} minutes` : n === 60 ? 'every hour' : n === 1440 ? 'once a day' : `every ${n / 60} hours`;
+// The times of day it runs, counted from now (so computers don't all upload at the same minute).
+function everyTimes(every) {
+  const now = new Date(), base = now.getHours() * 60 + now.getMinutes(), out = [];
+  for (let k = 0; k < 1440 / every; k++) out.push((base + k * every) % 1440);
+  return out.sort((a, b) => a - b).map(x => ({ h: Math.floor(x / 60), m: x % 60 }));
+}
+
+function install(choice) {
+  const every = choice || savedEvery();
+  const done = schedule(every, everyTimes(every));
+  if (choice) writeAtomic(EVERY_FILE, JSON.stringify({ every }) + '\n');
+  return done + (choice ? ' The Claude app\'s "Claude usage check" task, if you have it, keeps its own schedule.' : `\nTo change how often: ${CMD} --every 1h (30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h)`);
+}
+
+function schedule(every, times) {
+  const node = process.execPath, script = SCRIPT, often = everyName(every);
+  const hh = times.map(x => x.h).join(','), mm = times[0].m;
   // These paths go into crontab (where % starts a new line and $ or ` run in a shell), systemd units (where %
   // is a specifier) and a Task Scheduler argument string. Rather than escape for each, refuse odd characters.
   for (const p of [node, script, APPDIR]) {
     if (/["`$%\r\n;|&<>]/.test(p)) throw new Error(`not adding the background job: the path ${JSON.stringify(p)} contains characters that a scheduled command could misread. Move the collector to a plain folder, or run it on a schedule yourself.`);
   }
+  const hm = x => String(x.h).padStart(2, '0') + ':' + String(x.m).padStart(2, '0');
   if (IS_WIN) {
     const ps = [
       `$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${psq(`--headless "${node}" "${script}" --quiet`)} -WorkingDirectory ${psq(APPDIR)}`,
-      `$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 30)`,
+      // Daily triggers rather than one repeating trigger, so a run missed while asleep or off happens afterwards.
+      `$t = @(${times.map(x => `(New-ScheduledTaskTrigger -Daily -At '${hm(x)}')`).join(',')})`,
       `$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)`,
-      `Register-ScheduledTask -TaskName ${psq(JOB_NAME)} -Description ${psq('Collects Claude usage every 30 minutes and rebuilds ' + OUT_HTML)} -Action $a -Trigger $t -Settings $s -Force | Out-Null`,
+      `Register-ScheduledTask -TaskName ${psq(JOB_NAME)} -Description ${psq(`Collects Claude usage ${often} and rebuilds ` + OUT_HTML)} -Action $a -Trigger $t -Settings $s -Force | Out-Null`,
     ].join('; ');
     const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps]);
     if (!r.ok) throw new Error('could not create the scheduled task: ' + r.out.trim());
-    return `Windows Task Scheduler task "${JOB_NAME}" runs every 30 minutes while you're signed in.`;
+    return `Windows Task Scheduler task "${JOB_NAME}" runs ${often} while you're signed in.`;
   }
   if (IS_MAC) {
     const plist = path.join(HOME, 'Library', 'LaunchAgents', JOB_ID + '.plist');
@@ -780,7 +813,8 @@ function install() {
   <key>ProgramArguments</key>
   <array><string>${xmlq(node)}</string><string>${xmlq(script)}</string><string>--quiet</string></array>
   <key>WorkingDirectory</key><string>${xmlq(APPDIR)}</string>
-  <key>StartInterval</key><integer>1800</integer>
+  <key>StartCalendarInterval</key>
+  <array>${times.map(x => `<dict><key>Hour</key><integer>${x.h}</integer><key>Minute</key><integer>${x.m}</integer></dict>`).join('')}</array>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>/dev/null</string>
   <key>StandardErrorPath</key><string>${xmlq(path.join(DATADIR, 'launchd-error.log'))}</string>
@@ -792,7 +826,7 @@ function install() {
     let r = run('launchctl', ['bootstrap', `gui/${uid}`, plist]);
     if (!r.ok) r = run('launchctl', ['load', '-w', plist]);
     if (!r.ok) throw new Error('could not load the launchd job: ' + r.out.trim());
-    return `launchd job ${JOB_ID} runs every 30 minutes while you're logged in (${plist}).`;
+    return `launchd job ${JOB_ID} runs ${often} while you're logged in (${plist}).`;
   }
   // Linux: a systemd user timer when available, otherwise a crontab line.
   if (run('systemctl', ['--user', 'show-environment']).ok) {
@@ -801,19 +835,20 @@ function install() {
     fs.writeFileSync(path.join(dir, UNIT + '.service'),
       `[Unit]\nDescription=Claude usage collector\n\n[Service]\nType=oneshot\nWorkingDirectory=${APPDIR}\nExecStart="${node}" "${script}" --quiet\n`);
     fs.writeFileSync(path.join(dir, UNIT + '.timer'),
-      `[Unit]\nDescription=Run the Claude usage collector every 30 minutes\n\n[Timer]\nOnCalendar=*:0/30\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`);
+      `[Unit]\nDescription=Run the Claude usage collector ${often}\n\n[Timer]\n${times.map(x => `OnCalendar=*-*-* ${hm(x)}:00\n`).join('')}Persistent=true\n\n[Install]\nWantedBy=timers.target\n`);
     run('systemctl', ['--user', 'daemon-reload']);
     const r = run('systemctl', ['--user', 'enable', '--now', UNIT + '.timer']);
     if (!r.ok) throw new Error('could not enable the systemd timer: ' + r.out.trim());
-    return `systemd user timer ${UNIT}.timer runs every 30 minutes while you're logged in.`;
+    run('systemctl', ['--user', 'restart', UNIT + '.timer']); // pick up a changed schedule
+    return `systemd user timer ${UNIT}.timer runs ${often} while you're logged in.`;
   }
   const cur = run('crontab', ['-l']);
   if (cur.error) throw new Error('neither systemd nor crontab is available; run collect.js on a schedule yourself');
   const lines = (cur.ok ? cur.out : '').split('\n').filter(l => l.trim() && !l.includes('# ' + UNIT));
-  lines.push(`*/30 * * * * "${node}" "${script}" --quiet >/dev/null 2>&1 # ${UNIT}`);
+  lines.push(`${every < 60 ? `${[mm, mm + 30].map(x => x % 60).sort((a, b) => a - b).join(',')} *` : `${mm} ${hh}`} * * * "${node}" "${script}" --quiet >/dev/null 2>&1 # ${UNIT}`);
   const w = run('crontab', ['-'], lines.join('\n') + '\n');
   if (!w.ok) throw new Error('could not write the crontab: ' + w.out.trim());
-  return 'crontab entry runs the collector every 30 minutes.';
+  return `crontab entry runs the collector ${often}.`;
 }
 
 function uninstall() {
@@ -867,7 +902,7 @@ async function main() {
     }
   }
   // With --link, the job is added after linking (one command connects and schedules).
-  if (args.install && !args.link) { say(install()); return; }
+  if (args.install && !args.link) { say(install(args.every)); return; }
   if (args.uninstall) { say(uninstall()); return; }
   if (args.unlink) {
     const l = loadLeague();
@@ -959,18 +994,18 @@ async function main() {
   if (league && !args.noUpload) up = ', ' + await upload(payload, league, tools, !!args.link);
   log(`scanned ${files.length} files, +${added} messages, +${samplesAdded} app samples${args.samples.length ? ', +' + args.samples.length + ' reading' : ''}${cx.files ? `, Codex: ${cx.files} files, +${cx.added} replies` : ''}${up}, ${Date.now() - t0} ms`);
   if (args.link) { say('Dashboard: ' + OUT_HTML); say('Collector: ' + SCRIPT); }
-  if (args.link && args.install) { say(install()); return; }
+  if (args.link && args.install) { say(install(args.every)); return; }
   if (args.link && FROM_NPM && !jobInstalled()) {
     // Asked only in a terminal someone is typing in; run by Claude Code or a script, it just says how.
     if (process.stdin.isTTY && process.stdout.isTTY) {
       const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-      const a = await new Promise(r => rl.question('Keep your league numbers updated every 30 minutes in the background? [Y/n] ', r));
+      const a = await new Promise(r => rl.question(`Keep your league numbers updated ${everyName(savedEvery())} in the background? [Y/n] `, r));
       rl.close();
       if (!/^n/i.test(String(a).trim())) say(install()); else say(`Not set up. To do it later: ${CMD} --install`);
-    } else say(`To keep your league numbers updated every 30 minutes: ${CMD} --install`);
+    } else say(`To keep your league numbers updated ${everyName(savedEvery())}: ${CMD} --install`);
   }
 }
-// Whether the 30-minute job is already there (so connecting again doesn't ask again).
+// Whether the background job is already there (so connecting again doesn't ask again).
 function jobInstalled() {
   if (IS_WIN) return run('schtasks', ['/Query', '/TN', JOB_NAME]).ok;
   if (IS_MAC) return fs.existsSync(path.join(HOME, 'Library', 'LaunchAgents', JOB_ID + '.plist'));
@@ -1027,7 +1062,8 @@ function claudeTaskGuide() {
 const HELP = `Token League collector ${VERSION}: puts your Claude Code and Codex usage on https://tokenleague.app
 
   ${CMD}                  connect this computer (first time), then upload your usage
-  ${CMD} --install        upload every 30 minutes in the background (--uninstall removes it)
+  ${CMD} --install        upload every 4 hours in the background (--uninstall removes it)
+  ${CMD} --every 1h       change how often: 30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h
   ${CMD} --preview        print exactly what would be uploaded; sends nothing
   ${CMD} --signin         print a one-time link that signs you in on the site
   ${CMD} --country CA     set the flag next to your name (or "none")
