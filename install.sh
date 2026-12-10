@@ -4,7 +4,9 @@
 # below (the same files as the GitHub release), links it to your league account with the one-time setup
 # code, uploads your first totals, and schedules it every 30 minutes
 # (launchd on macOS, a systemd user timer or crontab on Linux).
-# It only reads the local usage logs of Claude Code and Codex (token counts and plan usage, never prompts or files); what it uploads: `node ~/claude-usage-monitor/collect.js --preview`
+# It reads your Claude and Codex logs on this computer to count usage. Connecting sends this computer's name and system, your
+# Claude display name (or login name), plan, time zone, a one-way account code and up to 120 days of past usage; after that, usage
+# only (token totals and plan limits). Never prompts, replies, code, or file or folder names. To see what it uploads: `node ~/claude-usage-monitor/collect.js --preview`
 # Usage: sh install.sh <setup code>
 set -eu
 BASE="https://tokenleague.app"
@@ -13,9 +15,9 @@ if [ -z "$CODE" ]; then echo "Usage: sh install.sh <setup code>"; exit 1; fi
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-VERSION="2.9.2"
-SHA_collect_js="0af6ce31f7caa31b7df6877b09755ed97e9a1f0b0209f422bacd3173c5b07b93"
-SHA_usage_model_js="faa3f0ced861a5c4d2a9b75566ca4ba7a4142feee23731093eff490a309c6526"
+VERSION="2.9.3"
+SHA_collect_js="8ed9c4f408bfed0eb879652ada7ab99a9518eeb96096969b41906fa8ff95fd85"
+SHA_usage_model_js="06bf8be97ebe1c11a651c4c76afb3b4743a9fe07e1ef347e4ba3b25cf9bcadbf"
 SHA_template_html="4c43e017161d3196e5db801c673d3052d22eb6b2a0bf235b5f5e258496f1c4bf"
 # @@HASHES-END
 

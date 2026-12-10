@@ -153,7 +153,6 @@
     const keep = x => x.t >= since;
     return {
       v: 1,
-      tz: (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return null; } })(),
       generatedAt: NOW,
       anchorWeek: M.anchorKnown ? M.anchor : null,
       calib: { week: M.calib.week ? round(M.calib.week, 2) : null, five: M.calib.five ? round(M.calib.five, 2) : null },

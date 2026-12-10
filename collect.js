@@ -2,7 +2,7 @@
 // Claude usage collector (Windows, macOS, Linux; Node 18+, no dependencies).
 // Reads Claude Code / Cowork transcripts (token usage per message) and the desktop app's plan-usage
 // samples (5-hour % and weekly %), keeps a durable history in data/state.json, regenerates
-// dashboard.html and, when linked to a Token League site, uploads daily totals to it.
+// dashboard.html and, when linked to a Token League site, uploads usage totals and plan limits to it.
 // It also reads OpenAI Codex (~/.codex) session logs for the league.
 //
 // Usage:
@@ -28,7 +28,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.9.2';
+const VERSION = '2.9.3';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -581,7 +581,7 @@ const deviceInfo = () => ({
   // The computer's name often holds the owner's name; TOKENLEAGUE_DEVICE_NAME sends a label of your choosing instead.
   name: (process.env.TOKENLEAGUE_DEVICE_NAME || os.hostname()).slice(0, 60), os: process.platform, version: VERSION,
   member: memberName(), acct: accountFingerprint(), plan: detectPlan(),
-  tz: Intl.DateTimeFormat().resolvedOptions().timeZone, // a first guess at the country shown next to your name
+  tz: Intl.DateTimeFormat().resolvedOptions().timeZone, // when your days start, and a first guess at your country flag
 });
 // A link the server sends back must point at that same league site over HTTPS (or localhost for testing),
 // so a compromised or look-alike server can't send people, or a shell, somewhere else.
@@ -639,7 +639,7 @@ async function saveLink(server, j) {
 function regionName(c) { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(c) || c; } catch { return c; } }
 
 // The Claude account profile Claude Code keeps in ~/.claude.json (the oauthAccount entry). What's used:
-// the plan and rate-limit tier (sent as the plan name), the display or first name (sent once, as the
+// the plan and rate-limit tier (sent as the plan name when connecting), the display or first name (sent once, as the
 // suggested league name when joining), and the account id, which is only sent as a one-way SHA-256
 // fingerprint so the same person isn't counted twice. Without that entry, whether an API key is set up
 // (Bedrock, Vertex, or an Anthropic key: only whether one exists, never the key) marks the plan as API.
@@ -691,13 +691,15 @@ function accountFingerprint() {
   return id ? require('crypto').createHash('sha256').update('token-league:' + id).digest('hex') : null;
 }
 
-function summary(payload, league, tools) {
+// `first`: the upload right after connecting (or a check-in code), which also carries the plan, time zone and
+// system. Later uploads are usage only, plus the collector version; plan and time zone are changed on the site.
+function summary(payload, league, tools, first) {
   const Model = require(MODEL_JS);
   const M = Model.build(payload, Date.now());
   const s = Model.leagueSummary(payload, M, { shareModels: !league || league.shareModels !== false });
-  s.plan = detectPlan();
-  if (tools && Object.keys(tools).length) s.tools = tools;
-  s.client = { version: VERSION, os: process.platform };
+  if (tools && Object.keys(tools).length) s.tools = first ? tools : Object.fromEntries(Object.entries(tools).map(([k, v]) => [k, Object.assign({}, v, { plan: undefined })]));
+  s.client = { version: VERSION };
+  if (first) { s.plan = detectPlan(); s.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; s.client.os = process.platform; }
   return s;
 }
 
@@ -726,8 +728,8 @@ ${checkinCode(body)}
 `);
 }
 
-async function upload(payload, league, tools) {
-  const body = summary(payload, league, tools);
+async function upload(payload, league, tools, first) {
+  const body = summary(payload, league, tools, first);
   try {
     const j = await api(league.server, '/api/upload', body, league.key);
     if (typeof j.shareModels === 'boolean' && j.shareModels !== league.shareModels) { league.shareModels = j.shareModels; saveLeague(league); }
@@ -912,7 +914,7 @@ async function main() {
     if (!args.connect) {
       const ok = process.stdin.isTTY && process.stdout.isTTY && await new Promise(r => {
         const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-        rl.question(`Connect this computer to ${args.server || DEFAULT_SERVER}? It sends your Claude name, plan, computer name and an account fingerprint (see --preview). [y/N] `, a => { rl.close(); r(/^y/i.test(String(a).trim())); });
+        rl.question(`Connect this computer to ${args.server || DEFAULT_SERVER}? It sends your Claude name (or login name), plan, time zone, computer name and system, a one-way account code, and up to 120 days of usage totals (see --preview). [y/N] `, a => { rl.close(); r(/^y/i.test(String(a).trim())); });
       });
       if (!ok) { say(`Not connected. To connect: ${CMD} --connect   To see what would be sent first: ${CMD} --preview`); return; }
     }
@@ -946,15 +948,15 @@ async function main() {
   if (args.preview) {
     console.log(JSON.stringify(summary(payload, league, tools), null, 2));
     const info = deviceInfo();
-    console.log('\nConnecting (--connect or --link) also sends this, before you approve anything on the site:');
+    console.log('\nAbove: each upload. Connecting (--connect or --link) also sends this once, before you approve anything on the site:');
     console.log(JSON.stringify(Object.assign(info, { acct: info.acct ? '<one-way fingerprint, not printed>' : null }), null, 2));
     console.log('The fingerprint keeps one Claude account in one league account. It isn\'t printed, so it can\'t be copied from a screenshot.');
     console.log('Set TOKENLEAGUE_DEVICE_NAME to send another computer name.');
     return;
   }
-  if (args.code) { printCheckinCode(summary(payload, league, tools), league); return; }
+  if (args.code) { printCheckinCode(summary(payload, league, tools, true), league); return; }
   let up = '';
-  if (league && !args.noUpload) up = ', ' + await upload(payload, league, tools);
+  if (league && !args.noUpload) up = ', ' + await upload(payload, league, tools, !!args.link);
   log(`scanned ${files.length} files, +${added} messages, +${samplesAdded} app samples${args.samples.length ? ', +' + args.samples.length + ' reading' : ''}${cx.files ? `, Codex: ${cx.files} files, +${cx.added} replies` : ''}${up}, ${Date.now() - t0} ms`);
   if (args.link) { say('Dashboard: ' + OUT_HTML); say('Collector: ' + SCRIPT); }
   if (args.link && args.install) { say(install()); return; }
@@ -986,8 +988,8 @@ const RUN = () => `"${process.execPath}" "${SCRIPT}"`;
 // Printed by --profile with nothing after it: what the AI assistant does to suggest a profile.
 function profileGuide() {
   return [
-    'Suggest a profile for the leaderboard. It shows on their profile right away, and they can edit it on the site',
-    'anytime, so send it without asking first:',
+    'Create their public leaderboard profile. It shows right away, and they can edit it on the site anytime. If they',
+    'already agreed to this when joining, send it and show them. Otherwise ask first.',
     '1. Look only at the NAMES of the project folders they worked in recently (for example the folder names in',
     '   ~/.claude/projects, or the folders next to this one). Don\'t open any files.',
     '2. Pick the roles that fit, most relevant first (that order is how they show next to their name), from:',
@@ -995,9 +997,9 @@ function profileGuide() {
     '   If none fits, name their role in a few words instead (up to two).',
     '3. Write one short line (under 100 characters) about what they\'re working on, without client or employer',
     '   names or anything private.',
-    '4. Send it:',
+    '4. Send only the roles and the line, not the folder names:',
     `   ${PIN} --profile --roles "<role keys or own role names, comma-separated>" --about "<the line>"`,
-    '   Then show them the roles (in order) and the line, and say they can change both on the site before saving.',
+    '   Then show them the roles (in order) and the line, and say they can change both on the site anytime.',
     `Also tell them the country flag shown next to their name (printed when this computer connected). To change it:`,
     `   ${PIN} --country <two-letter code, like CA, TW, US or JP, or none>`,
   ].filter(x => x !== '').join('\n');
@@ -1035,7 +1037,10 @@ const HELP = `Token League collector ${VERSION}: puts your Claude Code and Codex
   ${CMD} --invite CODE    connect with a friend's invite code (from their invite link)
   ${CMD} --connect        connect again (--server <url> for another league, --no-browser to only print the link)
 
-Sends daily totals only (tokens, replies, API-price value, plan %), never prompts, code or file names.
+Once, when connecting: this computer's name and system, your Claude display name (or login name), plan and time
+zone, a one-way code from your Claude account ID, and up to 120 days of past usage.
+After that, usage only: token totals by day and model family, estimated cost, plan limits, and the collector version.
+Reads your Claude and Codex logs on this computer. Never sends prompts, replies, code, or file or folder names.
 Source: https://github.com/gordonwinnow/tokenleague-collector`;
 
 main().catch(e => { log('ERROR ' + (e && e.message || e)); if (!QUIET) console.error('Error: ' + (e && e.message || e)); process.exitCode = 1; });
