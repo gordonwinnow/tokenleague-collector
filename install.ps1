@@ -10,14 +10,14 @@
 param([Parameter(Mandatory = $true)][string]$Code)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$Base = 'https://tokenleague.app'
+$Base = '__BASE__'
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-$Version = '2.9.4'
+$Version = '2.10.0'
 $Hashes = @{
-  'collect.js'     = '9b4d5863e19ac015c30f7c8f3ca49e3dc5c086faf598ee732d0ac5f555400996'
-  'usage-model.js' = '06bf8be97ebe1c11a651c4c76afb3b4743a9fe07e1ef347e4ba3b25cf9bcadbf'
+  'collect.js'     = '73b607385598e186f4abfe9797530b0e339666c95b62a712dab7ddcdf2492c73'
+  'usage-model.js' = '44c47c85127b77ee17330e495dba63c6867d1444e19cdcb60d62fb473da00f8d'
   'template.html'  = '423f132eaa1ee52a4521709b88edce5ee13a21fc394bc26e4eff26430ed1c890'
 }
 # @@HASHES-END

@@ -122,6 +122,24 @@
   const pad = n => String(n).padStart(2, '0');
   const localDay = t => { const d = new Date(t); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
 
+  // Where a finished week most likely ended. Readings come every few hours, so use in the last hours before
+  // the reset is often missed: take the week's last reading and add the use after it, at the rate that same
+  // week's readings show (% per API-equivalent $). Null when it can't tell: no reading, a reset used mid-week
+  // (a reading dropped), already at the limit, or nothing used after the last reading.
+  function weekEnd(M, w, total) {
+    const we = w + WEEK;
+    if (we > M.NOW) return null;
+    const ss = M.samples.filter(x => x.sd != null && x.t >= w && x.t < we && !(x.rw && x.rw <= w + 3 * H));
+    if (!ss.length) return null;
+    let top = 0;
+    for (const x of ss) { if (x.sd < top - 2) return null; top = Math.max(top, x.sd); }
+    const last = ss[ss.length - 1];
+    if (last.sd < 10 || last.sd >= 100) return null;
+    const before = M.sumRange(w, last.t, true).c, after = total - before;
+    if (before <= 0 || after <= 0) return null;
+    return Math.round(Math.min(100, last.sd + after * last.sd / before) * 10) / 10;
+  }
+
   // What the league receives: daily totals, weekly windows and official readings. No project names,
   // prompts or file contents.
   function leagueSummary(D, M, opts) {
@@ -148,7 +166,7 @@
     for (let w = firstW; w <= NOW; w += WEEK) {
       const s = M.sumRange(w, w + WEEK);
       if (!weeks.length && !s.n && w + WEEK <= NOW) continue; // nothing before the first active week
-      weeks.push({ start: w, end: w + WEEK, cost: round(s.c, 4), msgs: s.n, est: M.calib.week ? round(s.c / M.calib.week * 100, 2) : null });
+      weeks.push({ start: w, end: w + WEEK, cost: round(s.c, 4), msgs: s.n, est: M.calib.week ? round(s.c / M.calib.week * 100, 2) : null, fin: weekEnd(M, w, s.c) });
     }
     const keep = x => x.t >= since;
     return {

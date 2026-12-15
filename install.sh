@@ -9,15 +9,15 @@
 # only (token totals and plan limits). Never prompts, replies, code, or file or folder names. To see what it uploads: `node ~/claude-usage-monitor/collect.js --preview`
 # Usage: sh install.sh <setup code>
 set -eu
-BASE="https://tokenleague.app"
+BASE="__BASE__"
 CODE="${1:-}"
 if [ -z "$CODE" ]; then echo "Usage: sh install.sh <setup code>"; exit 1; fi
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-VERSION="2.9.4"
-SHA_collect_js="9b4d5863e19ac015c30f7c8f3ca49e3dc5c086faf598ee732d0ac5f555400996"
-SHA_usage_model_js="06bf8be97ebe1c11a651c4c76afb3b4743a9fe07e1ef347e4ba3b25cf9bcadbf"
+VERSION="2.10.0"
+SHA_collect_js="73b607385598e186f4abfe9797530b0e339666c95b62a712dab7ddcdf2492c73"
+SHA_usage_model_js="44c47c85127b77ee17330e495dba63c6867d1444e19cdcb60d62fb473da00f8d"
 SHA_template_html="423f132eaa1ee52a4521709b88edce5ee13a21fc394bc26e4eff26430ed1c890"
 # @@HASHES-END
 
