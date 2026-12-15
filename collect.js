@@ -24,12 +24,15 @@
 //   node collect.js --every 1h              change how often it runs: 30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h
 //   --quiet                                 print nothing (for background runs)
 'use strict';
+// Try IPv4 addresses first: on networks with broken IPv6, Node's fetch can time out on the IPv6 address
+// instead of falling back, while IPv4 works. IPv6 is still used when there is no IPv4 address.
+try { require('dns').setDefaultResultOrder('ipv4first'); } catch {}
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.10.0';
+const VERSION = '2.10.2';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -695,9 +698,9 @@ async function connectPlanOnly(args) {
 function planTaskGuide(server) {
   return [
     'Set up my Token League plan check. In the Claude app with a get_usage tool, create a scheduled task named "Token League plan check".',
-    'Use get_usage once now and take the weekly reset time. Schedule the task every 4 hours in my local time, starting 20 minutes',
-    'before that reset (for a Saturday 04:00 reset: cron 40 3,7,11,15,19,23 * * *), so one run lands just before each weekly reset.',
-    'If get_usage shows no weekly reset time, use cron 0 */4 * * *. Use this prompt for the task:',
+    'Use get_usage once now and take the weekly reset time. Schedule the task to run twice a day in my local time: 20 minutes before',
+    'the weekly reset\'s time of day, and at the same minute around 9 pm (for a Saturday 04:00 reset: cron 40 3,21 * * *), so one run',
+    'lands just before each weekly reset. If get_usage shows no weekly reset time, use cron 0 9,21 * * *. Use this prompt for the task:',
     '',
     planTaskPrompt(server),
     '',
@@ -1233,7 +1236,8 @@ function profileGuide() {
   ].join('\n');
 }
 
-// When the plan-usage check runs: every 4 hours, lined up so one run lands 20 minutes before the weekly reset (the Claude app may start a run up to ~15 minutes late)
+// When the plan-usage check runs: twice a day, one 20 minutes before the weekly reset's time of day (the Claude app may start a run up to ~15 minutes late)
+// and one around 9 pm at the same minute (around 9 am when the reset itself is in the evening)
 // (from the latest reading that knows it), so each week's last reading is close to where it really ended.
 // Local time, as the Claude app reads cron. Without a known reset: on the hour.
 function usageCron() {
@@ -1241,8 +1245,9 @@ function usageCron() {
   const st = loadState();
   for (const x of Object.values(st.samples || {})) if (x && x.rw && (!rw || x.t > rw.t)) rw = x;
   const at = rw ? new Date(rw.rw - 20 * 60e3) : null;
-  if (!at || isNaN(at)) return '0 */4 * * *';
-  const hours = [0, 1, 2, 3, 4, 5].map(k => (at.getHours() + 4 * k) % 24).sort((a, b) => a - b);
+  if (!at || isNaN(at)) return '0 9,21 * * *';
+  const h = at.getHours(), d = Math.min(Math.abs(h - 21), 24 - Math.abs(h - 21));
+  const hours = [h, d < 6 ? (h + 12) % 24 : 21].sort((a, b) => a - b);
   return at.getMinutes() + ' ' + hours.join(',') + ' * * *';
 }
 
@@ -1254,7 +1259,7 @@ function claudeTaskGuide() {
     'Codex needs nothing: the background job already reads its plan usage from Codex\'s own logs.',
     '',
     'If this session is in the Claude app and has a get_usage tool, create a scheduled task named "Claude usage check"',
-    `(or update the one with that name) that runs every 4 hours (cron ${cron}${cron.startsWith('0 ') ? '' : ': one run lands just before the weekly reset'}) with this prompt:`,
+    `(or update the one with that name) that runs twice a day (cron ${cron}${cron.startsWith('0 ') ? '' : ': one run lands just before the weekly reset'}) with this prompt:`,
     '',
     '   Use the get_usage tool to read my current Claude plan usage. Then run:',
     `   ${RUN()} --sample "fh=<5-hour %>,sd=<weekly % for all models>,r5=<when the 5-hour window resets, ISO 8601>,rw=<when the weekly window resets, ISO 8601, or none if get_usage shows no weekly reset time>,src=claude" --quiet`,
@@ -1264,7 +1269,7 @@ function claudeTaskGuide() {
     '',
     'Each run uses a little of their own Claude quota. If scheduled tasks or get_usage aren\'t available here, skip this:',
     'their token usage and Codex plan usage still show up. Then tell them: "Your Claude plan % comes in only when',
-    'the Claude desktop app runs on this computer. For a reading every 4 hours and one just before each weekly reset,',
+    'the Claude desktop app runs on this computer. For a reading twice a day, one of them just before each weekly reset,',
     `ask the Claude desktop app to run: ${PIN} --claude-task"`,
   ].join('\n');
 }
