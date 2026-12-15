@@ -1,5 +1,7 @@
 # Token League collector
 
+[![npm version](https://img.shields.io/npm/v/tokenleague)](https://www.npmjs.com/package/tokenleague) [![npm downloads](https://img.shields.io/npm/dm/tokenleague)](https://www.npmjs.com/package/tokenleague)
+
 The program that runs on your computer for [Token League](https://tokenleague.app), a leaderboard of AI token usage.
 It reads the local usage logs of Claude Code and Codex and uploads your usage. One file, Node 18+, no dependencies.
 
