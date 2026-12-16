@@ -15,8 +15,8 @@ if [ -z "$CODE" ]; then echo "Usage: sh install.sh <setup code>"; exit 1; fi
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-VERSION="2.10.3"
-SHA_collect_js="49aa6ebd28640583077660754a431d82688eb0b65196530312bd3e7a279b7b92"
+VERSION="2.10.4"
+SHA_collect_js="166b70f7c6b5246ad999677e7bba8b16a30c95558872606434ffd5d3c55df6ca"
 SHA_usage_model_js="edc88947bfce14fbe2bb0c2ed08e48540e9597db0cdc403677ed9e5ded6e06af"
 SHA_template_html="423f132eaa1ee52a4521709b88edce5ee13a21fc394bc26e4eff26430ed1c890"
 # @@HASHES-END

@@ -32,7 +32,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.10.3';
+const VERSION = '2.10.4';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -775,12 +775,13 @@ function accountFingerprint() {
 }
 
 // `first`: the upload right after connecting (or a check-in code), which also carries the plan, time zone and
-// system. Later uploads are usage only, plus the collector version; plan and time zone are changed on the site.
+// system. Later uploads are usage only, plus the collector version and the ChatGPT plan (Codex may only log it after
+// connecting; the site keeps the first one it gets). Plan and time zone are changed on the site.
 function summary(payload, league, tools, first) {
   const Model = require(MODEL_JS);
   const M = Model.build(payload, Date.now());
   const s = Model.leagueSummary(payload, M, { shareModels: !league || league.shareModels !== false });
-  if (tools && Object.keys(tools).length) s.tools = first ? tools : Object.fromEntries(Object.entries(tools).map(([k, v]) => [k, Object.assign({}, v, { plan: undefined })]));
+  if (tools && Object.keys(tools).length) s.tools = tools;
   s.client = { version: VERSION };
   if (first) { s.plan = detectPlan(); s.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; s.client.os = process.platform; }
   return s;
