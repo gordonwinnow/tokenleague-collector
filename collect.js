@@ -32,7 +32,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.10.4';
+const VERSION = '2.10.5';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -466,11 +466,12 @@ function scanCodex(state) {
 
 // What the league gets for Codex: per local day, the same fields as for Claude (no cache writes on
 // OpenAI), plus the official readings and the plan.
-function codexSummary(cs, shareModels) {
+function codexSummary(cs, shareModels, acct) {
   if (!cs || (!Object.keys(cs.buckets).length && !Object.keys(cs.samples).length)) return null;
   const since = Date.now() - 120 * DAY_MS;
   return {
     plan: cs.plan,
+    acct: acct || null,
     days: toolDays(cs.buckets, cs.models, codexPrice, codexFamily, shareModels),
     samples: Object.values(cs.samples).filter(x => x.t >= since).sort((x, y) => x.t - y.t),
   };
@@ -607,7 +608,7 @@ async function link(serverArg, code) {
 const deviceInfo = () => ({
   // The computer's name often holds the owner's name; TOKENLEAGUE_DEVICE_NAME sends a label of your choosing instead.
   name: (process.env.TOKENLEAGUE_DEVICE_NAME || os.hostname()).slice(0, 60), os: process.platform, version: VERSION,
-  member: memberName(), acct: accountFingerprint(), plan: detectPlan(),
+  member: memberName(), acct: accountFingerprint(), codexAcct: codexAccountFingerprint(), plan: detectPlan(),
   tz: Intl.DateTimeFormat().resolvedOptions().timeZone, // when your days start, and a first guess at your country flag
 });
 // A link the server sends back must point at that same league site over HTTPS (or localhost for testing),
@@ -773,6 +774,22 @@ function accountFingerprint() {
   const id = a && typeof a.accountUuid === 'string' ? a.accountUuid : '';
   return id ? require('crypto').createHash('sha256').update('token-league:' + id).digest('hex') : null;
 }
+// The same for the ChatGPT account Codex is signed in to: a one-way fingerprint of the person (ChatGPT user ID)
+// in the workspace (account ID), since limits belong to that pair and teammates share a workspace ID. Only those
+// two IDs are read from Codex's sign-in file ($CODEX_HOME/auth.json); its tokens are never read or sent.
+function codexAccountFingerprint() {
+  try {
+    const t = (JSON.parse(fs.readFileSync(path.join(CODEX_HOME, 'auth.json'), 'utf8')) || {}).tokens || {};
+    const jwt = typeof t.id_token === 'string' ? t.id_token : t.id_token && t.id_token.raw_jwt;
+    const claims = jwt ? JSON.parse(Buffer.from(String(jwt).split('.')[1] || '', 'base64url').toString('utf8')) : {};
+    const auth = claims['https://api.openai.com/auth'] || {};
+    const user = auth.chatgpt_user_id || auth.user_id, acct = t.account_id || auth.chatgpt_account_id;
+    return typeof user === 'string' && user && typeof acct === 'string' && acct
+      ? require('crypto').createHash('sha256').update('token-league:codex:' + user + ':' + acct).digest('hex') : null;
+  } catch { return null; }
+}
+// Whether Claude is used on this computer (its sign-in or Claude Code's logs), for the plan-% task.
+const usesClaude = () => !!claudeProfile() || fs.existsSync(path.join(HOME, '.claude', 'projects'));
 
 // `first`: the upload right after connecting (or a check-in code), which also carries the plan, time zone and
 // system. Later uploads are usage only, plus the collector version and the ChatGPT plan (Codex may only log it after
@@ -872,7 +889,7 @@ function cleanOutbox(b) {
     client: { version: VERSION },
   };
   const cx = obj(obj(b.tools).codex);
-  if (b.tools && b.tools.codex) out.tools = { codex: { plan: OUT_CODEX_PLANS.has(cx.plan) ? cx.plan : null, days: days(cx.days), samples: samples(cx.samples) } };
+  if (b.tools && b.tools.codex) out.tools = { codex: { plan: OUT_CODEX_PLANS.has(cx.plan) ? cx.plan : null, acct: typeof cx.acct === 'string' && /^[0-9a-f]{64}$/.test(cx.acct) ? cx.acct : null, days: days(cx.days), samples: samples(cx.samples) } };
   return out;
 }
 
@@ -893,7 +910,7 @@ function readStage(o) {
   const payload = buildPayload(state);
   render(payload);
   const tools = {};
-  const codex = codexSummary(state.codex, o.share !== false);
+  const codex = codexSummary(state.codex, o.share !== false, o.codexAcct);
   if (codex) tools.codex = codex;
   writeAtomic(OUTBOX, JSON.stringify(cleanOutbox(summary(payload, { shareModels: o.share !== false }, tools, false))));
   log(`read ${files.length} files, +${added} messages, +${samplesAdded} app samples${(o.samples || []).length ? ', +' + o.samples.length + ' reading' : ''}${cx.files ? `, Codex: ${cx.files} files, +${cx.added} replies` : ''}, ${Date.now() - t0} ms${process.permission ? ' (locked down)' : ''}`);
@@ -1158,7 +1175,7 @@ async function main() {
     if (!args.connect) {
       const ok = process.stdin.isTTY && process.stdout.isTTY && await new Promise(r => {
         const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-        rl.question(`Connect this computer to ${args.server || DEFAULT_SERVER}? It sends your Claude name (or login name), plan, time zone, computer name and system, a one-way account code, and up to 120 days of usage totals (see --preview). [y/N] `, a => { rl.close(); r(/^y/i.test(String(a).trim())); });
+        rl.question(`Connect this computer to ${args.server || DEFAULT_SERVER}? It sends a display name, your plans, time zone, computer name and system, one-way codes of your Claude and ChatGPT accounts, and up to 120 days of usage totals (see --preview). [y/N] `, a => { rl.close(); r(/^y/i.test(String(a).trim())); });
       });
       if (!ok) { say(`Not connected. To connect: ${CMD} --connect   To see what would be sent first: ${CMD} --preview`); return; }
     }
@@ -1168,7 +1185,7 @@ async function main() {
 
   const league = loadLeague();
   const share = !league || league.shareModels !== false;
-  const opts = { full: !!args.full, samples: args.samples, anchorWeek: args.anchorWeek || null, share, first: !!args.link, note: args.samples.length > 0, plan: args.link ? detectPlan() : null };
+  const opts = { full: !!args.full, samples: args.samples, anchorWeek: args.anchorWeek || null, share, first: !!args.link, note: args.samples.length > 0, plan: args.link ? detectPlan() : null, codexAcct: codexAccountFingerprint() };
   const read = await runStage('read', opts);
   if (!read.ok) throw new Error('reading usage failed (details in ' + LOG_FILE + ')');
   if (!read.locked) log(process.env.TOKENLEAGUE_NO_LOCK ? 'The reading step ran without the lock (TOKENLEAGUE_NO_LOCK is set).' : 'Node ' + process.versions.node + ' can\'t lock the reading step down (that needs Node 22.13 or newer), so it ran without the lock.');
@@ -1177,8 +1194,8 @@ async function main() {
     console.log('\nAbove: each upload, exactly as sent (from ' + OUTBOX + ').' + (read.locked ? ' The reading step ran locked down to your log folders.' : ''));
     const info = deviceInfo();
     console.log('Connecting (--connect or --link) also sends this once, before you approve anything on the site:');
-    console.log(JSON.stringify(Object.assign(info, { acct: info.acct ? '<one-way fingerprint, not printed>' : null }), null, 2));
-    console.log('The fingerprint keeps one Claude account in one league account. It isn\'t printed, so it can\'t be copied from a screenshot.');
+    console.log(JSON.stringify(Object.assign(info, { acct: info.acct ? '<one-way fingerprint, not printed>' : null, codexAcct: info.codexAcct ? '<one-way fingerprint, not printed>' : null }), null, 2));
+    console.log('The fingerprints keep each Claude and ChatGPT account in one league account. They aren\'t printed, so they can\'t be copied from a screenshot.');
     console.log('Set TOKENLEAGUE_DEVICE_NAME to send another computer name.');
     return;
   }
@@ -1188,9 +1205,13 @@ async function main() {
     if (!sent.ok) { log('upload step failed'); process.exitCode = 1; }
   }
   if (args.link) { say('Dashboard: ' + OUT_HTML); say('Collector: ' + SCRIPT); }
+  // Claude's plan % can only be read in the Claude app, so connecting ends with that task when Claude is here.
+  // Codex needs nothing: its plan % is in its own logs.
+  const claudeNext = () => { if (args.link && usesClaude()) say('\nNext, Claude plan usage %:\n' + claudeTaskGuide()); };
   if (args.link && args.install) {
     try { say(install(args.every)); }
     catch (e) { say(`Connected and uploaded, but the background job couldn't be set up: ${e.message}\nIt uploads whenever you run: ${PIN}\nTo try the background job again later: ${PIN} --install`); process.exitCode = 1; }
+    claudeNext();
     return;
   }
   if (args.link && FROM_NPM && !jobInstalled()) {
@@ -1202,6 +1223,7 @@ async function main() {
       if (!/^n/i.test(String(a).trim())) say(install()); else say(`Not set up. To do it later: ${CMD} --install`);
     } else say(`To keep your league numbers updated ${everyName(savedEvery())}: ${CMD} --install`);
   }
+  claudeNext();
 }
 // Whether the background job is already there (so connecting again doesn't ask again).
 function jobInstalled() {
