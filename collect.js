@@ -32,7 +32,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.10.6';
+const VERSION = '2.10.7';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -863,8 +863,9 @@ async function upload(body, league, first, note) {
     const j = await api(league.server, '/api/upload', changed ? body : { heartbeat: true, client: body.client }, league.key);
     writeAtomic(SENT, JSON.stringify({ server: league.server, key: keyTag(league), sig, at: Date.now() }) + '\n');
     // The newest collector the league serves, for --update-check. Only a plain version number is kept.
+    // Never lets the upload fail: it's only for update notices.
     if (typeof j.latest === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(j.latest))
-      writeAtomic(UPDATE_FILE, JSON.stringify({ latest: j.latest, note: typeof j.latestNote === 'string' ? plainLine(j.latestNote, 90) : null, at: Date.now() }) + '\n');
+      try { writeAtomic(UPDATE_FILE, JSON.stringify({ latest: j.latest, note: typeof j.latestNote === 'string' ? plainLine(j.latestNote, 90) : null, at: Date.now() }) + '\n'); } catch (e) { log('could not save the latest version: ' + e.message); }
     if (!changed) return 'no new usage: sent the daily still-connected check';
     if (typeof j.shareModels === 'boolean' && j.shareModels !== league.shareModels) { league.shareModels = j.shareModels; saveLeague(league); }
     // A one-line nudge for the Claude scheduled task to pass on (streak, rank change, weekly recap).
@@ -966,7 +967,7 @@ function readerPaths() {
 // Runs one step: in its own locked-down process when Node allows it, else here.
 async function runStage(stage, o) {
   if (!CAN_LOCK) { if (stage === 'read') readStage(o); else await sendStage(o); return { ok: true, locked: false }; }
-  const p = stage === 'read' ? readerPaths() : { read: [__filename, LEAGUE_FILE, OUTBOX, SENT_FILE, LOG_FILE, SENT_FILE + '.tmp', LEAGUE_FILE + '.tmp'], write: [DATADIR], dirs: claudeDataDirs() };
+  const p = stage === 'read' ? readerPaths() : { read: [__filename, LEAGUE_FILE, OUTBOX, SENT_FILE, LOG_FILE, SENT_FILE + '.tmp', LEAGUE_FILE + '.tmp', UPDATE_FILE, UPDATE_FILE + '.tmp'], write: [DATADIR], dirs: claudeDataDirs() };
   const flags = ['--permission', ...p.read.map(x => '--allow-fs-read=' + x), ...p.write.map(x => '--allow-fs-write=' + x)];
   const env = Object.assign({}, process.env, { TL_STAGE: stage, TL_APPDIR: APPDIR, TL_CLAUDE_DIRS: JSON.stringify(p.dirs), TL_OPTS: JSON.stringify(o), TL_QUIET: QUIET ? '1' : '' });
   const r = spawnSync(process.execPath, [...flags, __filename], { stdio: 'inherit', env });

@@ -14,9 +14,9 @@ $Base = '__BASE__'
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-$Version = '2.10.6'
+$Version = '2.10.7'
 $Hashes = @{
-  'collect.js'     = '39bc100ad19724a9864a5ee88a6e052858d192e6696dcbeb36cbc2d5fe033c70'
+  'collect.js'     = '5d64febc824a63a0d377636d0df715f9bc8e44b39cf070ff98a58f0543c9030a'
   'usage-model.js' = 'edc88947bfce14fbe2bb0c2ed08e48540e9597db0cdc403677ed9e5ded6e06af'
   'template.html'  = '423f132eaa1ee52a4521709b88edce5ee13a21fc394bc26e4eff26430ed1c890'
 }
