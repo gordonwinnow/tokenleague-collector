@@ -40,7 +40,7 @@ Your local `dashboard.html` also shows project names. They stay on your computer
 
 Each upload refreshes up to the last 120 days. To change how often, run `npx tokenleague --every 1h`
 (30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h). Versions before 2.9.4 upload every 30 minutes; to switch, run
-`npx tokenleague@2.10.7 --install`. If you set up the Claude app's plan-usage check, it adds a reading on its own
+`npx tokenleague@2.10.8 --install`. If you set up the Claude app's plan-usage check, it adds a reading on its own
 schedule (every 4 hours). A check-in code you make with `--code` also holds the plan, time zone, system and computer name.
 
 **Never sent:** prompts, replies, code, or file or folder names. The collector opens your usage logs in full on your
@@ -53,8 +53,8 @@ Run `node collect.js --preview` to print the exact upload without sending anythi
 With Node.js 18 or newer:
 
 ```sh
-npx tokenleague@2.10.7 --preview    # see what would be sent; sends nothing
-npx tokenleague@2.10.7 --connect
+npx tokenleague@2.10.8 --preview    # see what would be sent; sends nothing
+npx tokenleague@2.10.8 --connect
 ```
 
 Name the version: plain `npx tokenleague` runs whatever was published last, and the background job then runs
