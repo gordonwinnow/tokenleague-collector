@@ -151,13 +151,14 @@
       if (r.t < since) continue;
       const k = localDay(r.t);
       let d = byDay.get(k);
-      if (!d) byDay.set(k, d = { d: k, cost: 0, msgs: 0, tin: 0, tout: 0, tcw: 0, tcr: 0, models: {} });
+      if (!d) byDay.set(k, d = { d: k, cost: 0, msgs: 0, tin: 0, tout: 0, tcw: 0, tcr: 0, models: {}, mtok: {} });
       d.cost += r.c; d.msgs += r.n; d.tin += r.i; d.tout += r.o; d.tcw += r.w5 + r.w1; d.tcr += r.cr;
-      if (opts.shareModels !== false) { const f = family(D.models[r.m]); d.models[f] = (d.models[f] || 0) + r.c; }
+      if (opts.shareModels !== false) { const f = family(D.models[r.m]); d.models[f] = (d.models[f] || 0) + r.c; d.mtok[f] = (d.mtok[f] || 0) + r.i + r.o + r.w5 + r.w1 + r.cr; }
     }
     const round = (v, k) => Math.round(v * Math.pow(10, k)) / Math.pow(10, k);
     const dayList = [...byDay.values()].sort((a, b) => a.d < b.d ? -1 : 1).map(d => {
       for (const f in d.models) d.models[f] = round(d.models[f], 4);
+      if (opts.shareModels === false) delete d.mtok;
       d.cost = round(d.cost, 4);
       return d;
     });

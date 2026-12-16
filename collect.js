@@ -32,7 +32,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.10.2';
+const VERSION = '2.10.3';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -488,15 +488,17 @@ function toolDays(buckets, models, price, family, shareModels) {
     if (t < since) continue;
     const d = fmt.format(t), model = models[mi], pr = price(model);
     const cost = (v[0] * pr[0] + v[1] * pr[1] + v[2] * pr[2]) / 1e6;
-    const x = days.get(d) || { d, cost: 0, msgs: 0, tin: 0, tout: 0, tcw: 0, tcr: 0, models: {} };
+    const x = days.get(d) || { d, cost: 0, msgs: 0, tin: 0, tout: 0, tcw: 0, tcr: 0, models: {}, mtok: {} };
     x.cost += cost; x.msgs += v[3]; x.tin += v[0]; x.tcr += v[1]; x.tout += v[2];
     const f = family(model);
     x.models[f] = (x.models[f] || 0) + cost;
+    x.mtok[f] = (x.mtok[f] || 0) + v[0] + v[1] + v[2];
     days.set(d, x);
   }
   const r4 = v => Math.round(v * 1e4) / 1e4;
   return [...days.values()].sort((a, b) => (a.d < b.d ? -1 : 1)).map(x => Object.assign(x, {
     cost: r4(x.cost), models: shareModels ? Object.fromEntries(Object.entries(x.models).map(([k, v]) => [k, r4(v)])) : undefined,
+    mtok: shareModels ? x.mtok : undefined,
   }));
 }
 function buildPayload(state) {
@@ -855,6 +857,7 @@ function cleanOutbox(b) {
   const days = a => arr(a).filter(d => d && typeof d.d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.d)).map(d => {
     const o = { d: d.d, cost: n(d.cost), msgs: n(d.msgs), tin: n(d.tin), tout: n(d.tout), tcw: n(d.tcw), tcr: n(d.tcr) };
     if (d.models && typeof d.models === 'object') { o.models = {}; for (const [k, v] of Object.entries(d.models)) if (OUT_FAMILIES.has(k) && n(v) != null) o.models[k] = v; }
+    if (d.mtok && typeof d.mtok === 'object') { o.mtok = {}; for (const [k, v] of Object.entries(d.mtok)) if (OUT_FAMILIES.has(k) && n(v) != null) o.mtok[k] = Math.round(v); }
     return o;
   });
   const samples = a => arr(a).filter(x => x && n(x.t) != null).map(x => ({ t: x.t, fh: n(x.fh), sd: n(x.sd), r5: n(x.r5), rw: n(x.rw), src: typeof x.src === 'string' && OUT_SRC.test(x.src) ? x.src : null }));
