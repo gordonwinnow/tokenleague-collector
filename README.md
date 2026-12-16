@@ -25,9 +25,9 @@ Your local `dashboard.html` also shows project names. They stay on your computer
 
 **Once, when you connect a computer**
 
-- Its name and system, your Claude display name (or login name), plan and time zone. The computer's name is visible
+- Its name and system, a display name, your Claude and ChatGPT plans and time zone. The computer's name is visible
   only to you and the league owner. To send a label instead, set `TOKENLEAGUE_DEVICE_NAME` (for example `laptop`).
-- A one-way SHA-256 fingerprint of your Claude account ID, so one Claude account counts once.
+- One-way SHA-256 codes of your Claude and ChatGPT account IDs, so each account counts once.
 - Up to 120 days of past usage.
 - If you agree to a profile when joining, your AI writes public roles and a one-line status from your recent project
   folder names. Only the finished profile is sent, not the folder names.
@@ -40,7 +40,7 @@ Your local `dashboard.html` also shows project names. They stay on your computer
 
 Each upload refreshes up to the last 120 days. To change how often, run `npx tokenleague --every 1h`
 (30m, 1h, 2h, 4h, 6h, 8h, 12h or 24h). Versions before 2.9.4 upload every 30 minutes; to switch, run
-`npx tokenleague@2.9.4 --install`. If you set up the Claude app's plan-usage check, it adds a reading on its own
+`npx tokenleague@2.10.6 --install`. If you set up the Claude app's plan-usage check, it adds a reading on its own
 schedule (every 4 hours). A check-in code you make with `--code` also holds the plan, time zone, system and computer name.
 
 **Never sent:** prompts, replies, code, or file or folder names. The collector opens your usage logs in full on your
@@ -53,8 +53,8 @@ Run `node collect.js --preview` to print the exact upload without sending anythi
 With Node.js 18 or newer:
 
 ```sh
-npx tokenleague@2.9.4 --preview    # see what would be sent; sends nothing
-npx tokenleague@2.9.4 --connect
+npx tokenleague@2.10.6 --preview    # see what would be sent; sends nothing
+npx tokenleague@2.10.6 --connect
 ```
 
 Name the version: plain `npx tokenleague` runs whatever was published last, and the background job then runs

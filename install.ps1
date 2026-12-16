@@ -4,7 +4,7 @@
 # setup code, uploads your first totals, and adds a Task Scheduler job that runs it every 4 hours while
 # you're signed in.
 # It reads your Claude and Codex logs on this computer to count usage. Connecting sends this computer's name and system, your
-# Claude display name (or login name), plan, time zone, a one-way account code and up to 120 days of past usage; after that, usage
+# display name, Claude and ChatGPT plans, time zone, one-way codes of your Claude and ChatGPT account IDs and up to 120 days of past usage; after that, usage
 # only (token totals and plan limits). Never prompts, replies, code, or file or folder names. To see what it uploads: node "$HOME\claude-usage-monitor\collect.js" --preview
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Code <setup code>
 param([Parameter(Mandatory = $true)][string]$Code)
@@ -14,9 +14,9 @@ $Base = '__BASE__'
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-$Version = '2.10.5'
+$Version = '2.10.6'
 $Hashes = @{
-  'collect.js'     = 'e40c85184f37112ac94cb312143b9cbf82c2d78bb5ba9400c647b2d895a1b813'
+  'collect.js'     = '39bc100ad19724a9864a5ee88a6e052858d192e6696dcbeb36cbc2d5fe033c70'
   'usage-model.js' = 'edc88947bfce14fbe2bb0c2ed08e48540e9597db0cdc403677ed9e5ded6e06af'
   'template.html'  = '423f132eaa1ee52a4521709b88edce5ee13a21fc394bc26e4eff26430ed1c890'
 }

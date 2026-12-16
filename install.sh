@@ -5,7 +5,7 @@
 # code, uploads your first totals, and schedules it every 4 hours
 # (launchd on macOS, a systemd user timer or crontab on Linux).
 # It reads your Claude and Codex logs on this computer to count usage. Connecting sends this computer's name and system, your
-# Claude display name (or login name), plan, time zone, a one-way account code and up to 120 days of past usage; after that, usage
+# display name, Claude and ChatGPT plans, time zone, one-way codes of your Claude and ChatGPT account IDs and up to 120 days of past usage; after that, usage
 # only (token totals and plan limits). Never prompts, replies, code, or file or folder names. To see what it uploads: `node ~/claude-usage-monitor/collect.js --preview`
 # Usage: sh install.sh <setup code>
 set -eu
@@ -15,8 +15,8 @@ if [ -z "$CODE" ]; then echo "Usage: sh install.sh <setup code>"; exit 1; fi
 
 # Release files and their SHA-256 hashes. Written by `node tools/stamp-installers.js`; don't edit by hand.
 # @@HASHES-BEGIN
-VERSION="2.10.5"
-SHA_collect_js="e40c85184f37112ac94cb312143b9cbf82c2d78bb5ba9400c647b2d895a1b813"
+VERSION="2.10.6"
+SHA_collect_js="39bc100ad19724a9864a5ee88a6e052858d192e6696dcbeb36cbc2d5fe033c70"
 SHA_usage_model_js="edc88947bfce14fbe2bb0c2ed08e48540e9597db0cdc403677ed9e5ded6e06af"
 SHA_template_html="423f132eaa1ee52a4521709b88edce5ee13a21fc394bc26e4eff26430ed1c890"
 # @@HASHES-END
