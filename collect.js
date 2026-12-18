@@ -32,7 +32,7 @@ const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
 
-const VERSION = '2.10.7';
+const VERSION = '2.10.8';
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
 const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -884,7 +884,9 @@ async function upload(body, league, first, note) {
 // only the fields and values listed in cleanOutbox, and uploads them. On Node 22.13+ both run under Node's
 // permission model: the reader can read only the log folders, this collector's own files and its history,
 // can't read the league key and can't start programs; the sender can read only the key and the outbox.
-// (Node's permission model doesn't cover the network; the reader has no network code.)
+// Node 25+ also shuts the network under the permission model unless --allow-net is given: only the sender gets it,
+// so there the reader can't reach the network at all. (Older Node doesn't gate the network; the reader has no
+// network code.)
 
 // Keeps only what an upload may carry: numbers, dates, and a few known names. Anything else is dropped.
 const OUT_FAMILIES = new Set(['Fable', 'Opus', 'Sonnet', 'Haiku', 'Codex', 'GPT', 'Mini', 'Pro', 'Flash', 'Flash-Lite', 'Other']);
@@ -964,11 +966,23 @@ function readerPaths() {
   read.push(...[STATE_FILE, OUTBOX, OUT_HTML].map(f => f + '.tmp')); // saving renames a .tmp file into place
   return { read, write: [DATADIR, OUT_HTML, OUT_HTML + '.tmp'], dirs };
 }
+// The Node flags for a locked-down step: file access to the listed paths only. The sender also gets the network
+// where Node gates it (--allow-net, Node 25+); the reader never does. --allow-net prints an ExperimentalWarning
+// on every run, which background runs would log, so that warning is turned off for the sender only.
+// `allowed` is process.allowedNodeEnvironmentFlags (a parameter so the tests can pass their own).
+function stageFlags(stage, p, allowed = process.allowedNodeEnvironmentFlags) {
+  const flags = ['--permission', ...p.read.map(x => '--allow-fs-read=' + x), ...p.write.map(x => '--allow-fs-write=' + x)];
+  if (stage === 'send' && allowed && allowed.has('--allow-net')) {
+    flags.push('--allow-net');
+    if (allowed.has('--disable-warning')) flags.push('--disable-warning=ExperimentalWarning');
+  }
+  return flags;
+}
 // Runs one step: in its own locked-down process when Node allows it, else here.
 async function runStage(stage, o) {
   if (!CAN_LOCK) { if (stage === 'read') readStage(o); else await sendStage(o); return { ok: true, locked: false }; }
   const p = stage === 'read' ? readerPaths() : { read: [__filename, LEAGUE_FILE, OUTBOX, SENT_FILE, LOG_FILE, SENT_FILE + '.tmp', LEAGUE_FILE + '.tmp', UPDATE_FILE, UPDATE_FILE + '.tmp'], write: [DATADIR], dirs: claudeDataDirs() };
-  const flags = ['--permission', ...p.read.map(x => '--allow-fs-read=' + x), ...p.write.map(x => '--allow-fs-write=' + x)];
+  const flags = stageFlags(stage, p);
   const env = Object.assign({}, process.env, { TL_STAGE: stage, TL_APPDIR: APPDIR, TL_CLAUDE_DIRS: JSON.stringify(p.dirs), TL_OPTS: JSON.stringify(o), TL_QUIET: QUIET ? '1' : '' });
   const r = spawnSync(process.execPath, [...flags, __filename], { stdio: 'inherit', env });
   return { ok: r.status === 0, locked: true };
